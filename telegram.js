@@ -188,7 +188,7 @@ async function start() {
     let triggered = false;
     let replyTo;
     if (isGroup) {
-      const replyingToMe = Boolean(message.replyTo?.replyToSID) && (await isReplyToMe(message, me));
+      const replyingToMe = await isReplyToMe(message, me, client);
       triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
@@ -270,15 +270,26 @@ async function start() {
 }
 
 // Реплай на её собственное сообщение — тоже сигнал, что обращаются к ней.
-async function isReplyToMe(message, me) {
+// Проверяем по самому replyTo (надёжнее, чем тянуть оригинал запросом): либо
+// реплай от неё же, либо — когда Telegram не отдал автора — оригинал есть в
+// последних её сообщениях в этом чате.
+async function isReplyToMe(message, me, client) {
+  const replyTo = message.replyTo;
+  if (!replyTo) return false;
+
+  // replyToUserId присутствует, если Telegram запомнил автора оригинала.
+  if (replyTo.replyToUserId) return String(replyTo.replyToUserId) === String(me.id);
+  if (replyTo.replyToSID) return String(replyTo.replyToSID) === String(me.id);
+
+  // Иначе сверяем id оригинального сообщения с её недавними сообщениями в чате.
+  const replyId = replyTo.replyToMsgId;
+  if (!replyId) return false;
   try {
-    const replied = await message.getReplyMessage();
-    if (!replied) return false;
-    const from = replied?.senderId ? String(replied.senderId.value ?? replied.senderId) : '';
-    if (from) return from === String(me.id);
-    // Некоторые сообщения хранят автора в fromId.
-    const fid = replied?.fromId?.userId;
-    return fid ? String(fid) === String(me.id) : false;
+    const peer = await message.getInputChat();
+    const recent = await client.getMessages(peer, { limit: 30 });
+    return recent.some(
+      (m) => m.id === replyId && m.out === true
+    );
   } catch {
     return false;
   }

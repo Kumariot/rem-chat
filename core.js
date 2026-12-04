@@ -346,13 +346,18 @@ async function reply({ id, name = '', text, chat = '0', onEvent = () => {} }) {
 }
 
 // Просто болтовня по своей инициативе: раз в примерно час она может сама
-// написать в недавно активный чат. Ничего не спрашивая. Возвращает { segments,
-// chat } (в каком чате написать), либо null.
+// написать в недавно активную ГРУППУ. В личку не лезет — там работает старый
+// механизм maybePing (напоминание после молчания), и болтовня «от нечего делать»
+// его только дублировала. Возвращает { segments, chat }, либо null.
 async function maybeIdleChat({ id, name = '' }) {
   const global = people.loadGlobal();
   if (!global.proactive) return null;
 
   const person = people.load(id, name);
+
+  // Только групповые чаты: у лички ключ '0', её пропускаем.
+  const groupKeys = Object.keys(person.chats || {}).filter((k) => k !== '0');
+  if (!groupKeys.length) return null;
   if (!person.history.some((m) => m.role === 'user')) return null; // он ни разу не писал
   if (!person.nextIdleChat) {
     // Первый раз после старта: отсчёт от последнего его сообщения, а не от
@@ -368,19 +373,12 @@ async function maybeIdleChat({ id, name = '' }) {
   const awake = hour >= 12 || hour <= 5; // сова: с полудня до пяти утра
   if (!awake) return null;
 
-  // Пишем только в «живой» чат — тот, где он недавно (последние часы) писал.
-  // В давно забытые беседы просто так не влезаем, иначе выглядит как спам.
-  const lastUser = [...person.history].reverse().find((m) => m.role === 'user');
-  if (!lastUser || Date.now() - (lastUser.ts || 0) > IDLE_CHAT_ACTIVE_MS) {
-    scheduleIdleChat(person); // проверим снова через час
-    people.save(person);
-    return null;
-  }
-
-  // Выбираем чат: самый «свежий», где он послед.. писал, а не всегда личку.
-  let chatKey = '0';
+  // Выбираем самую свежую ГРУППУ, где он недавно (последние часы) писал. В давно
+  // забытые беседы просто так не влезаем, иначе выглядит как спам.
+  let chatKey = null;
   let bestTs = 0;
-  for (const [key, thread] of Object.entries(person.chats)) {
+  for (const key of groupKeys) {
+    const thread = person.chats[key] || [];
     const lastM = [...thread].reverse().find((m) => m.role === 'user');
     const ts = lastM?.ts || 0;
     if (ts > bestTs) {
@@ -388,7 +386,12 @@ async function maybeIdleChat({ id, name = '' }) {
       chatKey = key;
     }
   }
-  const thread = person.chats[chatKey] || person.history;
+  if (!chatKey || Date.now() - bestTs > IDLE_CHAT_ACTIVE_MS) {
+    scheduleIdleChat(person); // проверим снова через час
+    people.save(person);
+    return null;
+  }
+  const thread = person.chats[chatKey];
   const mem = chatKey === '0' ? person.id : `${person.id}@${chatKey}`;
   const built = await compose({
     person,
@@ -398,7 +401,7 @@ async function maybeIdleChat({ id, name = '' }) {
     memPerson: mem,
     sendTurns: Math.max(8, Math.min(SEND_TURNS, HISTORY_TURNS)),
   });
-  const chatName = chatKey === '0' ? 'в личке' : 'в этой группе';
+  const chatName = 'в этой группе';
   const nudge = {
     role: 'system',
     content:
