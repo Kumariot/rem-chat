@@ -285,15 +285,29 @@ async function isReplyToMe(message, me, client) {
   if (replyTo.replyToUserId) return String(replyTo.replyToUserId) === String(me.id);
   if (replyTo.replyToSID) return String(replyTo.replyToSID) === String(me.id);
 
-  // Иначе сверяем id оригинального сообщения с её недавними сообщениями в чате.
-  // replyToMsgId и chatId могут быть bigInt — приводим к числу.
+  // Это реплай, но Telegram не дал автора оригинала. Тянем оригинал по id и
+  // смотрим, чьё оно. Берём именно это сообщение (ids), а не список — оно может
+  // быть сколь угодно далеко в истории.
   const replyId = Number(replyTo.replyToMsgId);
   if (!replyId) return false;
+  const isMine = (m) => {
+    if (!m) return false;
+    if (m.out === true) return true;
+    const from = m.senderId ? String(m.senderId.value ?? m.senderId) : '';
+    return from && from === String(me.id);
+  };
   try {
     const peer = await message.getInputChat();
-    // Берём с запасом: в активной группе её сообщение могло уйти дальше 30 назад.
+    const [orig] = await client.getMessages(peer, { ids: [replyId] });
+    if (isMine(orig)) return true;
+  } catch {
+    /* попробуем по недавним ниже */
+  }
+  // Резерв: вдруг ids не отдались — ищем в последних сообщениях чата.
+  try {
+    const peer = await message.getInputChat();
     const recent = await client.getMessages(peer, { limit: 60 });
-    return recent.some((m) => Number(m.id) === replyId && m.out === true);
+    return recent.some((m) => Number(m.id) === replyId && isMine(m));
   } catch {
     return false;
   }
