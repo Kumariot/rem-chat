@@ -57,6 +57,50 @@ function personFile(id) {
   return path.join(PEOPLE_DIR, `${safeId(id)}.json`);
 }
 
+// Лента группового чата, общая для всех его участников: кто что сказал. Нужна,
+// чтобы «болтовня по истории» опиралась на реальную беседу, а не на её реплики.
+const GROUPS_DIR = path.join(DATA_DIR, 'groups');
+
+function groupFile(chatId) {
+  return path.join(GROUPS_DIR, `${safeId(chatId)}.json`);
+}
+
+function loadGroup(chatId) {
+  const g = readJson(groupFile(chatId), {});
+  return {
+    chat: String(chatId),
+    history: Array.isArray(g.history) ? g.history : [],
+    lastActive: num(g.lastActive, 0),
+    nextIdleChat: num(g.nextIdleChat, 0),
+  };
+}
+
+function saveGroup(group) {
+  writeJson(groupFile(group.chat), group);
+  return group;
+}
+
+// Добавляет реплику в ленту группы и обрезает её, чтобы файл не пух бесконечно.
+function appendGroup({ chat, name, text, ts = Date.now(), limit = 120 }) {
+  const group = loadGroup(chat);
+  const clean = String(text || '').trim().slice(0, 500);
+  if (!clean) return group;
+  group.history.push({ role: 'user', name: name || '', content: clean, ts });
+  if (group.history.length > limit) group.history = group.history.slice(-limit);
+  group.lastActive = ts;
+  return saveGroup(group);
+}
+
+// Учёт её собственной реплики в группе (чтобы история была честной).
+function appendGroupAssistant({ chat, text, ts = Date.now(), limit = 120 }) {
+  const group = loadGroup(chat);
+  const clean = String(text || '').trim().slice(0, 500);
+  if (!clean) return group;
+  group.history.push({ role: 'assistant', name: '', content: clean, ts });
+  if (group.history.length > limit) group.history = group.history.slice(-limit);
+  return saveGroup(group);
+}
+
 function loadPerson(id, name = '') {
   const p = readJson(personFile(id), {});
   const person = {
@@ -145,6 +189,10 @@ module.exports = {
   safeId,
   clamp,
   num,
+  loadGroup,
+  saveGroup,
+  appendGroup,
+  appendGroupAssistant,
 };
 
 

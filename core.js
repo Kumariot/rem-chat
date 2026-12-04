@@ -135,13 +135,13 @@ const PING_STEPS = [
 ];
 const PING_LIMIT = PING_STEPS.length;
 
-// «Просто поболтать»: раз в примерно час она может сама чиркнуть реплику в
-// активный чат, даже если её ничего не спрашивали. Это не напоминание о себе и не
-// ультиматум, а обычная болтовня: «а я щас кота на подоконнике застала…».
-// Отдельно от PING_STEPS — иначе оба механизма складывались бы в спам.
-const IDLE_CHAT_EVERY_MS = Number(process.env.REM_IDLE_CHAT_MS) || 60 * 60 * 1000;
-const IDLE_CHAT_JITTER_MS = Number(process.env.REM_IDLE_CHAT_JITTER_MS) || 20 * 60 * 1000;
-const IDLE_CHAT_ACTIVE_MS = Number(process.env.REM_IDLE_CHAT_ACTIVE_MS) || 6 * 60 * 60 * 1000;
+// «Просто поболтать» в группе: раз в примерно 3 часа она может сама вставить
+// реплику в активную группу — высказать мнение по тому, о чём там говорили, или
+// пошутить. Это не напоминание о себе и не ультиматум, а обычная болтовня живого
+// человека. Отдельно от PING_STEPS — иначе оба механизма складывались бы в спам.
+const IDLE_CHAT_EVERY_MS = Number(process.env.REM_IDLE_CHAT_MS) || 3 * 60 * 60 * 1000;
+const IDLE_CHAT_JITTER_MS = Number(process.env.REM_IDLE_CHAT_JITTER_MS) || 40 * 60 * 1000;
+const IDLE_CHAT_ACTIVE_MS = Number(process.env.REM_IDLE_CHAT_ACTIVE_MS) || 12 * 60 * 60 * 1000;
 
 function scheduleNextPing(person) {
   const step = PING_STEPS[person.pingsSinceHim];
@@ -153,8 +153,8 @@ function scheduleNextPing(person) {
   person.nextPingAfter = Date.now() + (minMin + Math.random() * (maxMin - minMin)) * 60000;
 }
 
-// «Просто поболтать» раз в час: ставим время и слегка размазываем, чтобы у всех
-// не совпадало на минуту и не выглядело кроном.
+// «Просто поболтать» раз в ~3 часа: ставим время и слегка размазываем, чтобы у
+// всех не совпадало на минуту и не выглядело кроном.
 function scheduleIdleChat(person, now = Date.now()) {
   const jitter = (Math.random() * 2 - 1) * IDLE_CHAT_JITTER_MS;
   person.nextIdleChat = Math.max(now, now + IDLE_CHAT_EVERY_MS + jitter);
@@ -345,71 +345,85 @@ async function reply({ id, name = '', text, chat = '0', onEvent = () => {} }) {
   };
 }
 
-// Просто болтовня по своей инициативе: раз в примерно час она может сама
-// написать в недавно активную ГРУППУ. В личку не лезет — там работает старый
-// механизм maybePing (напоминание после молчания), и болтовня «от нечего делать»
-// его только дублировала. Возвращает { segments, chat }, либо null.
-async function maybeIdleChat({ id, name = '' }) {
-  const global = people.loadGlobal();
-  if (!global.proactive) return null;
+// Запомнить сказанное в группе, даже если к ней не обращались. Так «болтовня по
+// истории» видит реальную беседу, а не только её собственные реплики.
+function observeGroup({ chat, senderId = '', name = '', text = '' }) {
+  if (!chat || !text) return;
+  people.appendGroup({ chat, text, name });
+}
 
-  const person = people.load(id, name);
-
-  // Только групповые чаты: у лички ключ '0', её пропускаем.
-  const groupKeys = Object.keys(person.chats || {}).filter((k) => k !== '0');
-  if (!groupKeys.length) return null;
-  if (!person.history.some((m) => m.role === 'user')) return null; // он ни разу не писал
-  if (!person.nextIdleChat) {
-    // Первый раз после старта: отсчёт от последнего его сообщения, а не от
-    // запуска сервера — иначе после каждого рестарта она бы сразу писала.
-    person.nextIdleChat =
-      (person.lastSeen || Date.now()) + IDLE_CHAT_EVERY_MS * 0.5 + Math.random() * IDLE_CHAT_JITTER_MS;
-    people.save(person);
+// Выбрать, в какую группу вклиниться: самая свежая, где недавно говорили, и где
+// уже наступило её время. В давно забытые беседы просто так не лезем — это спам.
+function pickIdleGroup(now = Date.now()) {
+  let dir;
+  try {
+    dir = require('fs').readdirSync(require('path').join(require('./paths').DATA_DIR, 'groups'));
+  } catch {
     return null;
   }
-  if (Date.now() < person.nextIdleChat) return null;
+  let best = null;
+  for (const f of dir) {
+    if (!f.endsWith('.json')) continue;
+    const chat = f.replace(/\.json$/, '');
+    const g = people.loadGroup(chat);
+    if (!g.history.length) continue;
+    if (now - g.lastActive > IDLE_CHAT_ACTIVE_MS) continue; // уснувшая беседа
+    if (g.nextIdleChat && now < g.nextIdleChat) continue; // ещё не её время
+    // Первый раз задаём расписание и в этот раз молчим.
+    if (!g.nextIdleChat) {
+      g.nextIdleChat =
+        (g.lastActive || now) + IDLE_CHAT_EVERY_MS * 0.5 + Math.random() * IDLE_CHAT_JITTER_MS;
+      people.saveGroup(g);
+      continue;
+    }
+    if (!best || g.lastActive > best.lastActive) best = g;
+  }
+  return best;
+}
+
+// Просто болтовня по своей инициативе: раз в ~3 часа она может сама вклиниться в
+// недавно живую группу, опираясь на историю беседы — высказать мнение, пошутить,
+// отреагировать. В личку не лезет — там работает maybePing.
+async function maybeIdleChat() {
+  const global = people.loadGlobal();
+  if (!global.proactive) return null;
 
   const hour = new Date().getHours();
   const awake = hour >= 12 || hour <= 5; // сова: с полудня до пяти утра
   if (!awake) return null;
 
-  // Выбираем самую свежую ГРУППУ, где он недавно (последние часы) писал. В давно
-  // забытые беседы просто так не влезаем, иначе выглядит как спам.
-  let chatKey = null;
-  let bestTs = 0;
-  for (const key of groupKeys) {
-    const thread = person.chats[key] || [];
-    const lastM = [...thread].reverse().find((m) => m.role === 'user');
-    const ts = lastM?.ts || 0;
-    if (ts > bestTs) {
-      bestTs = ts;
-      chatKey = key;
-    }
-  }
-  if (!chatKey || Date.now() - bestTs > IDLE_CHAT_ACTIVE_MS) {
-    scheduleIdleChat(person); // проверим снова через час
-    people.save(person);
-    return null;
-  }
-  const thread = person.chats[chatKey];
-  const mem = chatKey === '0' ? person.id : `${person.id}@${chatKey}`;
+  const now = Date.now();
+  const group = pickIdleGroup(now);
+  if (!group) return null;
+
+  // История группы для модели: «имя: реплика», её слова — как «ты».
+  const lines = group.history.slice(-30).map((m) => {
+    const who = m.role === 'assistant' ? 'ты' : m.name || 'кто-то';
+    return `${who}: ${m.content}`;
+  });
+  const transcript = lines.join('\n');
+
+  // Собираем промпт от «основной» личности, но подставляем историю группы.
+  const mem = `group-${group.chat}`;
   const built = await compose({
-    person,
+    person: { id: mem, history: group.history, trust: 10, patience: 100, sticky: {} },
     global,
     text: '',
-    history: thread,
+    history: group.history,
     memPerson: mem,
-    sendTurns: Math.max(8, Math.min(SEND_TURNS, HISTORY_TURNS)),
+    sendTurns: 0,
   });
-  const chatName = 'в этой группе';
+
   const nudge = {
     role: 'system',
     content:
-      `Ты сама решила чиркнуть ${chatName} человеку, хотя он ничего не спрашивал. ` +
-      'Одна короткая реплика от нечего делать: подколка, наблюдение, «у меня тут ' +
-      'бытовое», вопрос ни о чём. Не здоровайся, не начинай разговор с нуля, не ' +
-      'спрашивай, чем занят, если недавно спрашивала. Просто болтай как человек, ' +
-      'которому скучно.',
+      'Ты сама, без вопроса, вставляешь реплику в групповой чат — как живой человек, ' +
+      'который читал переписку и решил вклиниться. Вот о чём тут недавно говорили:\n' +
+      `"""\n${transcript}\n"""\n` +
+      'Опирайся на эту беседу: выскажи своё мнение по теме, подколи, пошути, отреагируй ' +
+      'на последнее сообщение. Одна короткая реплика, живой речью, строчными буквами, без ' +
+      'списков и вежливых формул. Не здоровайся, не начинай с нуля. Не пересказывай ' +
+      'историю — только живая вставка по существу.',
   };
 
   let raw;
@@ -417,12 +431,12 @@ async function maybeIdleChat({ id, name = '' }) {
     raw = await enqueue(() =>
       upstream.chatStream({
         messages: [...built.messages, nudge],
-        sessionId: person.sessionId,
+        sessionId: `rem-group-${group.chat}`,
         model: global.model,
       })
     );
   } catch (err) {
-    console.log(`[${person.id}] болтовня по своей инициативе не удалась: ${err.message}`);
+    console.log(`[группа ${group.chat}] болтовня не удалась: ${err.message}`);
     return null;
   }
 
@@ -430,21 +444,14 @@ async function maybeIdleChat({ id, name = '' }) {
   if (!clean) return null;
 
   const segments = filter.segments(clean);
-  const answer = {
-    role: 'assistant',
-    content: clean,
-    segments: segments.map((s) => s.text),
-    ts: Date.now(),
-    ping: true,
-    idle: true,
-  };
-  if (person.chats[chatKey]) person.chats[chatKey].push(answer);
-  person.history.push(answer);
-  person.everWrote = true;
-  scheduleIdleChat(person);
-  people.save(person);
+  people.appendGroupAssistant({ chat: group.chat, text: clean });
 
-  return { segments, chat: chatKey };
+  // Следующий раз — через ~3 часа с разбросом.
+  const g = people.loadGroup(group.chat);
+  g.nextIdleChat = now + IDLE_CHAT_EVERY_MS + (Math.random() * 2 - 1) * IDLE_CHAT_JITTER_MS;
+  people.saveGroup(g);
+
+  return { segments, chat: group.chat };
 }
 
 // Реплика по своей инициативе. Первой в незнакомый чат она не лезет никогда:
@@ -516,6 +523,6 @@ async function maybePing({ id, name = '' }) {
   return { segments };
 }
 
-module.exports = { reply, maybePing, maybeIdleChat, queueLength };
+module.exports = { reply, maybePing, maybeIdleChat, observeGroup, queueLength };
 
 

@@ -212,6 +212,13 @@ async function start() {
     const name = [author?.firstName, author?.lastName].filter(Boolean).join(' ');
     const peer = await message.getInputChat();
 
+    // В группе запоминаем, кто что сказал, даже если к ней не обращались: без
+    // этого «болтовня по истории чата» опиралась бы только на её же реплики.
+    if (isGroup) {
+      const who = name || String(sender);
+      core.observeGroup({ chat: String(message.chatId), senderId: baseId, name: who, text });
+    }
+
     console.log(`[${id}]${isGroup ? ' (группа)' : ''} ${name}: ${text.slice(0, 80)}`);
 
     try {
@@ -227,6 +234,11 @@ async function start() {
       const chatKey = isGroup ? String(message.chatId) : '0';
       const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey });
       await deliver(peer, segments, replyTo);
+      // Свой ответ тоже кладём в историю группы: иначе «болтовня по истории»
+      // не увидит, что она уже говорила, и будет повторяться.
+      if (isGroup && segments.length) {
+        people.appendGroupAssistant({ chat: chatKey, text: segments.map((s) => s.text).join(' ') });
+      }
       console.log(
         `[${id}] ответила ${segments.length} сообщ., промпт ${meta.promptChars}` +
           (meta.facts.length ? `, запомнила: ${meta.facts.join('; ')}` : '')
@@ -239,25 +251,23 @@ async function start() {
 
   const tgPeer = (id) => client.getInputEntity(Number(id.slice(3)));
 
-  // Раз в несколько минут проходим по всем: (а) напомнить о себе замолчавшему,
-  // (б) иногда просто чиркнуть «от нечего делать». Оба решают сами, уместно ли,
-  // и оба умеют писать в нужный чат (личку или группу).
+  // Раз в несколько минут: (а) иногда вклиниться в живую группу с репликой по
+  // её истории, (б) в личке — напомнить о себе тем, кто замолчал. Каждый механизм
+  // сам решает, уместно ли.
   setInterval(async () => {
+    try {
+      const out = await core.maybeIdleChat();
+      if (out) {
+        const peer = await client.getInputEntity(Number(out.chat));
+        console.log(`[группа ${out.chat}] вклинилась в беседу`);
+        await deliver(peer, out.segments);
+      }
+    } catch (err) {
+      console.log(`[группы] не получилось вклиниться: ${err.message}`);
+    }
+
     for (const p of people.list()) {
       if (!p.id.startsWith('tg-')) continue;
-      try {
-        const out = await core.maybeIdleChat({ id: p.id, name: p.name });
-        if (out) {
-          const chatId = out.chat && out.chat !== '0' ? Number(out.chat) : null;
-          const peer = chatId ? await client.getInputEntity(chatId) : await tgPeer(p.id);
-          console.log(`[${p.id}] чиркнула от нечего делать${chatId ? ` в чат ${chatId}` : ''}`);
-          await deliver(peer, out.segments);
-          continue;
-        }
-      } catch (err) {
-        console.log(`[${p.id}] не получилось чиркнуть: ${err.message}`);
-      }
-
       try {
         const out = await core.maybePing({ id: p.id, name: p.name });
         if (!out) continue;
