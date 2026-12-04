@@ -190,6 +190,10 @@ async function start() {
     if (isGroup) {
       const replyingToMe = await isReplyToMe(message, me, client);
       triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
+      console.log(
+        `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
+          `replyToMe=${replyingToMe} addressed=${addressed(rawText, me)} -> ${triggered ? 'ANSWER' : 'skip'}`
+      );
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
     } else if (!isPrivate) {
@@ -282,14 +286,14 @@ async function isReplyToMe(message, me, client) {
   if (replyTo.replyToSID) return String(replyTo.replyToSID) === String(me.id);
 
   // Иначе сверяем id оригинального сообщения с её недавними сообщениями в чате.
-  const replyId = replyTo.replyToMsgId;
+  // replyToMsgId и chatId могут быть bigInt — приводим к числу.
+  const replyId = Number(replyTo.replyToMsgId);
   if (!replyId) return false;
   try {
     const peer = await message.getInputChat();
-    const recent = await client.getMessages(peer, { limit: 30 });
-    return recent.some(
-      (m) => m.id === replyId && m.out === true
-    );
+    // Берём с запасом: в активной группе её сообщение могло уйти дальше 30 назад.
+    const recent = await client.getMessages(peer, { limit: 60 });
+    return recent.some((m) => Number(m.id) === replyId && m.out === true);
   } catch {
     return false;
   }
