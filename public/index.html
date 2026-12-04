@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rem_afk</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="bar">
+      <div class="ava">Р<span class="dot" id="dot"></span></div>
+      <div class="who">
+        <div class="nick">rem_afk</div>
+        <div class="sub" id="sub">проверяю связь…</div>
+      </div>
+      <button class="ghost" id="panelBtn" type="button" aria-label="настройки">⋯</button>
+    </header>
+
+    <section class="panel" id="panel" hidden>
+      <label class="ctl">
+        <span>доверие <b id="trustVal">—</b></span>
+        <input type="range" id="trust" min="-100" max="100" step="1" />
+      </label>
+      <label class="ctl">
+        <span>настроение <b id="moodVal">—</b></span>
+        <input type="range" id="mood" min="-100" max="100" step="1" />
+      </label>
+      <label class="ctl">
+        <span>терпение <b id="patienceVal">—</b></span>
+        <input type="range" id="patience" min="0" max="100" step="1" />
+      </label>
+      <label class="ctl row">
+        <span>пишет первой, когда молчишь</span>
+        <input type="checkbox" id="proactive" />
+      </label>
+      <label class="ctl">
+        <span>модель</span>
+        <select id="model">
+          <option value="deepseek-chat">deepseek-chat (быстрая)</option>
+          <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+          <option value="deepseek-reasoner">deepseek-reasoner</option>
+        </select>
+      </label>
+      <div class="ctl row">
+        <span class="meta" id="memoryInfo">память: —</span>
+      </div>
+      <div class="ctl row">
+        <span class="meta" id="meta"></span>
+        <button class="danger" id="resetBtn" type="button">начать заново</button>
+      </div>
+    </section>
+
+    <main class="log" id="log"></main>
+
+    <form class="composer" id="form">
+      <textarea id="input" rows="1" placeholder="написать…" autocomplete="off"></textarea>
+      <button id="send" type="submit" aria-label="отправить">→</button>
+    </form>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

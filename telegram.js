@@ -1,0 +1,287 @@
+// telegram.js — Telegram-клиент (MTProto, от имени живого аккаунта).
+//
+// Как это устроено: она ведёт себя как человек, а не как бот. В личке отвечает
+// каждому, кто ей написал. В группах — только когда её позвали: по имени «Рэм»
+// (или обращению «рэм», «rem», «@упоминание») либо реплаем на её сообщение. На
+// каждую реплику в группе отвечает ответом на тот конкретный вопрос, к которому
+// относится, — как это делает живой человек в беседе.
+//
+// Вход в аккаунт: node tg-login.js (код) или node tg-qr.js (QR из терминала).
+
+const fs = require('fs');
+const path = require('path');
+
+const core = require('./core');
+const people = require('./people');
+
+const { DATA_DIR } = require('./paths');
+const SESSION_FILE = path.join(DATA_DIR, 'telegram.session');
+// Белый список собеседников: REM_TG_ALLOW=123,456. Пусто — пускаем всех.
+const ALLOW = String(process.env.REM_TG_ALLOW || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+// Частота «проверки связи» с теми, кто замолчал.
+const PING_EVERY_MS = Number(process.env.REM_TG_PING_MS) || 5 * 60 * 1000;
+// Какие имена считаем обращением к ней. Регистр не важен, смотрим по границам слов.
+const TRIGGER_NAMES = String(process.env.REM_TG_NAMES || 'рэм,рэмм,rem')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+// Отвечать в группах без явного обращения (если хочется болтливее) — по умолчанию нет.
+const GROUP_REPLY_ALL = process.env.REM_TG_GROUP_ALL === '1';
+
+function load() {
+  try {
+    // eslint-disable-next-line global-require
+    return {
+      TelegramClient: require('telegram').TelegramClient,
+      Api: require('telegram').Api,
+      StringSession: require('telegram/sessions').StringSession,
+      NewMessage: require('telegram/events').NewMessage,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const senderIdOf = (message) =>
+  message?.senderId ? String(message.senderId.value ?? message.senderId) : '';
+
+// Позвали ли её в этом тексте: по имени или по упоминанию @username.
+function addressed(text, me) {
+  const lower = ` ${text.toLowerCase()} `;
+  for (const name of TRIGGER_NAMES) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|[^\\p{L}\\p{N}_])${esc}([^\\p{L}\\p{N}_]|$)`, 'iu').test(lower)) return true;
+  }
+  const uname = (me?.username || '').toLowerCase();
+  if (uname && lower.includes(`@${uname}`)) return true;
+  return false;
+}
+
+// Упоминания вырезаем из текста: она и так понимает, что говорят с ней.
+function cleanText(text) {
+  return text
+    .replace(/@\w+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Модель картинки не видит, но по типу медиа можно живо среагировать — так же,
+// как человек вставляет «ахах, что это за смайлик» и «удачной гифки у тебя нет».
+// Возвращает описание (подставляется в реплику) или '' для обычного текста.
+function describeMedia(message) {
+  const doc = message.document;
+  const mediaName = (message.media && message.media.className) || '';
+
+  if (message.sticker || (doc && doc.mimeType === 'application/x-tgsticker')) {
+    const emoji = message.sticker ? stickerEmoji(message.sticker) : '';
+    return emoji ? `[стикер ${emoji}]` : '[стикер]';
+  }
+  if (message.gif) return '[гифка]';
+  if (message.voice || message.audio) return '[голосовое]';
+  if (message.videoNote) return '[кружочек]';
+  if (message.video) return '[видео]';
+  if (message.photo || mediaName === 'MessageMediaPhoto') return '[фото]';
+  if (doc && (doc.mimeType || '').startsWith('image/')) return '[картинка]';
+  if (doc) return '[файл]';
+  if (mediaName === 'MessageMediaGeo' || mediaName === 'MessageMediaGeoLive') return '[геолокация]';
+  if (mediaName === 'MessageMediaContact') return '[контакт]';
+  if (mediaName === 'MessageMediaPoll') return '[опрос]';
+  if (/MessageMediaDocument/i.test(mediaName)) return '[файл]';
+  return '';
+}
+
+// Встроенный эмодзи стикера: он чаще самой картинки и попадает в память реплики.
+function stickerEmoji(sticker) {
+  try {
+    const attr = (sticker.attributes || []).find(
+      (a) => a.className === 'DocumentAttributeSticker' || a.emoji
+    );
+    if (attr && attr.emoji) return attr.emoji;
+    if (attr && typeof attr.alt === 'string' && /\p{Extended_Pictographic}/u.test(attr.alt)) {
+      return attr.alt;
+    }
+  } catch {
+    /* не критично */
+  }
+  return '';
+}
+
+async function start() {
+  const lib = load();
+  if (!lib) {
+    console.log('Telegram: библиотека не установлена. Выполни: npm install');
+    return null;
+  }
+  if (!fs.existsSync(SESSION_FILE)) {
+    console.log('Telegram: нет файла сессии. Выполни: node tg-login.js');
+    return null;
+  }
+
+  const apiId = Number(process.env.TG_API_ID);
+  const apiHash = process.env.TG_API_HASH;
+  if (!apiId || !apiHash) {
+    console.log('Telegram: нет ключей TG_API_ID и TG_API_HASH.');
+    return null;
+  }
+
+  const { TelegramClient, Api, StringSession, NewMessage } = lib;
+  const client = new TelegramClient(
+    new StringSession(fs.readFileSync(SESSION_FILE, 'utf8').trim()),
+    apiId,
+    apiHash,
+    { connectionRetries: 5, autoReconnect: true, useWSS: false }
+  );
+  client.setLogLevel('error');
+
+  await client.connect();
+  const me = await client.getMe();
+  console.log(`Telegram: подключён аккаунт @${me.username || me.firstName} (${me.id}).`);
+  console.log(`Telegram: в группах отзывается на имена: ${TRIGGER_NAMES.join(', ')}.`);
+
+  const typing = async (peer, on) => {
+    try {
+      await client.invoke(
+        new Api.messages.SetTyping({
+          peer,
+          action: on ? new Api.SendMessageTypingAction() : new Api.SendMessageCancelAction(),
+        })
+      );
+    } catch {
+      /* не критично */
+    }
+  };
+
+  // Отправляет ответ. В группе — ответом (реплаем) на исходное сообщение, если оно
+  // есть; в личке — обычной серией сообщений.
+  async function deliver(peer, segments, replyTo) {
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      await typing(peer, true);
+      await sleep(seg.delay);
+      const opts = replyTo && i === 0 ? { replyTo } : undefined;
+      await client.sendMessage(peer, { message: seg.text, ...(opts || {}) });
+    }
+    await typing(peer, false);
+  }
+
+  client.addEventHandler(async (event) => {
+    const message = event.message;
+    if (!message || message.out) return;
+
+    const sender = senderIdOf(message);
+    if (!sender) return; // служебные сообщения и посты без автора
+    if (ALLOW.length && !ALLOW.includes(sender)) return;
+
+    const rawText = String(message.message || '').trim();
+    const media = describeMedia(message);
+    if (!rawText && !media) return; // что-то совсем не распознаваемое — молчим
+
+    const isPrivate = Boolean(message.isPrivate);
+    const isGroup = Boolean(message.isGroup);
+
+    // В группе отвечает только по обращению или реплаю на её сообщение.
+    let triggered = false;
+    let replyTo;
+    if (isGroup) {
+      const replyingToMe = Boolean(message.replyTo?.replyToSID) && (await isReplyToMe(message, me));
+      triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
+      if (!triggered) return; // просто болталка в беседе — молчим
+      replyTo = message.id;
+    } else if (!isPrivate) {
+      return; // каналы и прочее не слушаем
+    }
+
+    const caption = cleanText(rawText);
+    // Пусто, если пришёл только стикер/фото: тогда в реплику уйдёт маркер медиа,
+    // и она ответит так, будто ей правда прислали картинку (не «увидев», но заметив).
+    const text = [caption, media].filter(Boolean).join(' ').trim();
+    if (!text) return;
+
+    const author = await message.getSender();
+    const baseId = `tg-${sender}`;
+    const id = isGroup ? `${baseId}-${message.chatId}/` : baseId;
+    const name = [author?.firstName, author?.lastName].filter(Boolean).join(' ');
+    const peer = await message.getInputChat();
+
+    console.log(`[${id}]${isGroup ? ' (группа)' : ''} ${name}: ${text.slice(0, 80)}`);
+
+    try {
+      await client.markAsRead(peer);
+    } catch {
+      /* не критично */
+    }
+
+    try {
+      await typing(peer, true);
+      // Помимо автора сообщения передаём чат: в личке он '0', в группе — id
+      // беседы. Это даёт каждому человеку в каждом чате отдельную ленту и память.
+      const chatKey = isGroup ? String(message.chatId) : '0';
+      const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey });
+      await deliver(peer, segments, replyTo);
+      console.log(
+        `[${id}] ответила ${segments.length} сообщ., промпт ${meta.promptChars}` +
+          (meta.facts.length ? `, запомнила: ${meta.facts.join('; ')}` : '')
+      );
+    } catch (err) {
+      await typing(peer, false);
+      console.log(`[${id}] ответ не получен: ${err.message}`);
+    }
+  }, new NewMessage({}));
+
+  const tgPeer = (id) => client.getInputEntity(Number(id.slice(3)));
+
+  // Раз в несколько минут проходим по всем: (а) напомнить о себе замолчавшему,
+  // (б) иногда просто чиркнуть «от нечего делать». Оба решают сами, уместно ли,
+  // и оба умеют писать в нужный чат (личку или группу).
+  setInterval(async () => {
+    for (const p of people.list()) {
+      if (!p.id.startsWith('tg-')) continue;
+      try {
+        const out = await core.maybeIdleChat({ id: p.id, name: p.name });
+        if (out) {
+          const chatId = out.chat && out.chat !== '0' ? Number(out.chat) : null;
+          const peer = chatId ? await client.getInputEntity(chatId) : await tgPeer(p.id);
+          console.log(`[${p.id}] чиркнула от нечего делать${chatId ? ` в чат ${chatId}` : ''}`);
+          await deliver(peer, out.segments);
+          continue;
+        }
+      } catch (err) {
+        console.log(`[${p.id}] не получилось чиркнуть: ${err.message}`);
+      }
+
+      try {
+        const out = await core.maybePing({ id: p.id, name: p.name });
+        if (!out) continue;
+        const peer = await tgPeer(p.id);
+        console.log(`[${p.id}] отправила напоминание`);
+        await deliver(peer, out.segments);
+      } catch (err) {
+        console.log(`[${p.id}] не получилось отправить напоминание: ${err.message}`);
+      }
+    }
+  }, PING_EVERY_MS);
+
+  return client;
+}
+
+// Реплай на её собственное сообщение — тоже сигнал, что обращаются к ней.
+async function isReplyToMe(message, me) {
+  try {
+    const replied = await message.getReplyMessage();
+    if (!replied) return false;
+    const from = replied?.senderId ? String(replied.senderId.value ?? replied.senderId) : '';
+    if (from) return from === String(me.id);
+    // Некоторые сообщения хранят автора в fromId.
+    const fid = replied?.fromId?.userId;
+    return fid ? String(fid) === String(me.id) : false;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { start };

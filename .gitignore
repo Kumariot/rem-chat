@@ -1,0 +1,17 @@
+# Зависимости
+node_modules/
+
+# Секреты и локальные ключи — никогда в репозиторий
+.env
+FreeDeepseekAPI/
+
+# Данные: сессия Telegram, история, память. На хосте это volume, в git не нужны.
+data/
+
+# Отчёты прогонов eval — локальное, не нужно в деплое
+eval/report-*.md
+eval/probes.jsonl
+
+# Служебное
+*.log
+.DS_Store
