@@ -510,7 +510,10 @@ async function start() {
     }
   };
   setInterval(async () => {
-    if (new Date().getHours() !== DAILY_HOUR) return;
+    if (new Date().getHours() !== DAILY_HOUR) {
+      return;
+    }
+    console.log('[daily] наступил час сводки, собираю');
     for (const chat of knownGroups()) {
       try {
         const out = await core.dailySummary({ chat });
