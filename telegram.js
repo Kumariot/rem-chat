@@ -92,6 +92,13 @@ function detectSummaryCommand(text, me) {
   return /(^|\s)(итог[а-я]*|сводк[а-я]*|статистик[а-я]*|рекап|summary)(\s|$|[.,!?])/i.test(t);
 }
 
+// Команда «Рэм рейтинг» — список участников и отношение к каждому.
+function detectRatingCommand(text, me) {
+  const t = String(text || '');
+  if (!addressed(t, me)) return false;
+  return /(^|\s)(рейтинг[а-я]*|топ\s*(отношени|симпатий)|ranking)(\s|$|[.,!?])/i.test(t);
+}
+
 // Упоминания вырезаем из текста: она и так понимает, что говорят с ней.
 function cleanText(text) {
   return text
@@ -320,6 +327,26 @@ async function start() {
         } catch (err) {
           await typing(peer, false);
           console.log(`[daily] сводка не удалась: ${err.message}`);
+        }
+        return;
+      }
+
+      // Команда «Рэм рейтинг» — список участников и отношение к каждому.
+      if (detectRatingCommand(rawText, me)) {
+        const peer = await message.getInputChat();
+        console.log(`[rating] ${sender}: запрос рейтинга`);
+        try {
+          await client.markAsRead(peer);
+        } catch {
+          /* не критично */
+        }
+        try {
+          await typing(peer, true);
+          const out = core.groupRating({ chat: chatId });
+          await deliver(peer, out.segments, message.id);
+        } catch (err) {
+          await typing(peer, false);
+          console.log(`[rating] рейтинг не удался: ${err.message}`);
         }
         return;
       }

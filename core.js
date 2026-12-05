@@ -772,6 +772,62 @@ async function dailySummary({ chat, force = false }) {
   return { segments: [{ text: clean.trim(), delay: 0 }], chat };
 }
 
+// «Рэм рейтинг»: список участников группы и её отношение к каждому. Отношение —
+// это trust из people (общий на собеседника), но в группе у людей может не быть
+// отдельного доверия: тогда берём базовое и показываем прогресс-шкалу.
+function ratingBar(value) {
+  // значение -100..100 → 0..10 делений
+  const n = Math.round(((value + 100) / 200) * 10);
+  const full = Math.max(0, Math.min(10, n));
+  return '▰'.repeat(full) + '▱'.repeat(10 - full);
+}
+function ratingWord(v) {
+  if (v <= -50) return 'обожает ненавидеть';
+  if (v <= -15) return 'терпит скрипя зубами';
+  if (v < 15) return 'нейтрально';
+  if (v < 40) return 'тёплое, дружеское';
+  if (v < 70) return 'хорошо относится';
+  return 'души не чает';
+}
+function groupRating({ chat }) {
+  const g = people.loadGroup(chat);
+  const profiles = g.profiles || {};
+  // Собираем имена участников из профилей группы + тех, кто писал в истории.
+  const byId = new Map(); // senderId (tg-XXX) -> name
+  for (const [key, prof] of Object.entries(profiles)) {
+    if (prof?.name) byId.set(String(key), prof.name);
+  }
+  for (const m of g.history || []) {
+    if (m.role === 'user' && m.name) {
+      // имя без id — только если ещё нет
+      const has = [...byId.values()].some((n) => n.toLowerCase() === m.name.toLowerCase());
+      if (!has) byId.set(m.name.toLowerCase(), m.name);
+    }
+  }
+  if (!byId.size) {
+    return { segments: [{ text: 'пока никого толком не знаю, не с кем рейтинг строить', delay: 0 }] };
+  }
+  // trust берём из people по совпадению id или имени.
+  const all = new Map();
+  for (const p of people.list()) all.set(String(p.id), p);
+  const rows = [];
+  for (const [key, name] of byId) {
+    const pid = key.startsWith('tg-') ? key : null;
+    let person = pid ? all.get(pid) : null;
+    if (!person) {
+      person = [...all.values()].find(
+        (p) => String(p.name || '').toLowerCase() === String(name).toLowerCase()
+      );
+    }
+    const trust = person ? people.clamp(Number(person.trust) || 0, -100, 100) : 10;
+    rows.push({ name, trust });
+  }
+  rows.sort((a, b) => b.trust - a.trust);
+  const lines = rows.map((r) => `${r.name} — ${ratingBar(r.trust)} ${r.trust > 0 ? '+' : ''}${r.trust} (${ratingWord(r.trust)})`);
+  const text = `мой рейтинг вас, как я к кому отношусь:\n${lines.join('\n')}`;
+  return { segments: [{ text, delay: 0 }] };
+}
+
 // Выбрать, в какую группу вклиниться: самая свежая, где недавно говорили, и где
 // уже наступило её время. В давно забытые беседы просто так не лезем — это спам.
 function pickIdleGroup(now = Date.now()) {
@@ -954,6 +1010,7 @@ module.exports = {
   reactToMembership,
   lawVerdict,
   dailySummary,
+  groupRating,
   queueLength,
 };
 
