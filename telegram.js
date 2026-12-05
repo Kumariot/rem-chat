@@ -182,17 +182,22 @@ async function start() {
     if (!rawText && !media) return; // что-то совсем не распознаваемое — молчим
 
     const isPrivate = Boolean(message.isPrivate);
-    const isGroup = Boolean(message.isGroup);
+    // Группу определяем по типу пира, а не только по message.isGroup: у мегагруппы
+    // (PeerChannel) isGroup бывает undefined, пока gramjs не подгрузил данные чата.
+    const peerType = message.peerId?.className || '';
+    const isGroup = !isPrivate && (peerType === 'PeerChannel' || peerType === 'PeerChat');
+    const isBroadcastChannel =
+      peerType === 'PeerChannel' && message.isChannel === true && message.isGroup === false;
 
     // В группе отвечает только по обращению или реплаю на её сообщение.
     let triggered = false;
     let replyTo;
-    if (isGroup) {
+    if (isGroup && !isBroadcastChannel) {
       const replyingToMe = await isReplyToMe(message, me, client);
       triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
-          `replyToMe=${replyingToMe} addressed=${addressed(rawText, me)} -> ${triggered ? 'ANSWER' : 'skip'}`
+          `replyToMe=${replyingTo} addressed=${addressed(rawText, me)} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
@@ -295,28 +300,34 @@ async function isReplyToMe(message, me, client) {
   if (replyTo.replyToUserId) return String(replyTo.replyToUserId) === String(me.id);
   if (replyTo.replyToSID) return String(replyTo.replyToSID) === String(me.id);
 
-  // Это реплай, но Telegram не дал автора оригинала. Тянем оригинал по id и
-  // смотрим, чьё оно. Берём именно это сообщение (ids), а не список — оно может
-  // быть сколь угодно далеко в истории.
-  const replyId = Number(replyTo.replyToMsgId);
-  if (!replyId) return false;
+  // Тянем оригинал через встроенный getReplyMessage — он умеет и группы/каналы
+  // (использует InputMessageReplyTo), а не только ids.
   const isMine = (m) => {
     if (!m) return false;
     if (m.out === true) return true;
     const from = m.senderId ? String(m.senderId.value ?? m.senderId) : '';
-    return from && from === String(me.id);
+    if (from) return from === String(me.id);
+    const fid = m.fromId?.userId ?? m.fromId?.channelId ?? m.fromId?.chatId;
+    return fid ? String(fid) === String(me.id) : false;
   };
   try {
-    const peer = await message.getInputChat();
-    const [orig] = await client.getMessages(peer, { ids: [replyId] });
+    const orig = await message.getReplyMessage();
+    console.log(
+      `[reply-probe] orig=${orig ? orig.className : 'none'} ` +
+        `out=${orig?.out} sender=${orig?.senderId ? String(orig.senderId.value ?? orig.senderId) : '-'} ` +
+        `from=${orig?.fromId ? orig.fromId.className : '-'} => mine=${isMine(orig)}`
+    );
     if (isMine(orig)) return true;
-  } catch {
-    /* попробуем по недавним ниже */
+    if (orig) return false; // оригинал есть, но он не её — реплай на чужое
+  } catch (err) {
+    console.log(`[reply-probe] getReplyMessage err: ${err.message}`);
   }
-  // Резерв: вдруг ids не отдались — ищем в последних сообщениях чата.
+  // Резерв по id среди недавних.
+  const replyId = Number(replyTo.replyToMsgId);
+  if (!replyId) return false;
   try {
     const peer = await message.getInputChat();
-    const recent = await client.getMessages(peer, { limit: 60 });
+    const recent = await client.getMessages(peer, { limit: 80 });
     return recent.some((m) => Number(m.id) === replyId && isMine(m));
   } catch {
     return false;
