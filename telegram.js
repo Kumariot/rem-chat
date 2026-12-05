@@ -464,6 +464,36 @@ async function start() {
     }
   }, PING_EVERY_MS);
 
+  // Вечерняя сводка: раз в минуту проверяем — если уже 23:00 и для группы ещё не
+  // постили сегодня, собираем статистику дня и отправляем. День отслеживается по
+  // lastDailyAt на диске, так что дублей не будет даже после рестарта.
+  const DAILY_HOUR = Number(process.env.REM_DAILY_HOUR) || 23;
+  // Все группы, о которых мы знаем (папка data/groups).
+  const knownGroups = () => {
+    try {
+      return fs
+        .readdirSync(path.join(DATA_DIR, 'groups'))
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => f.replace(/\.json$/, ''));
+    } catch {
+      return [];
+    }
+  };
+  setInterval(async () => {
+    if (new Date().getHours() !== DAILY_HOUR) return;
+    for (const chat of knownGroups()) {
+      try {
+        const out = await core.dailySummary({ chat });
+        if (!out) continue;
+        const peer = await client.getInputEntity(Number(chat));
+        console.log(`[группа ${chat}] отправила вечернюю сводку`);
+        await deliver(peer, out.segments);
+      } catch (err) {
+        console.log(`[daily ${chat}] не получилось: ${err.message}`);
+      }
+    }
+  }, 60 * 1000);
+
   return client;
 }
 

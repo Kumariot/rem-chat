@@ -72,6 +72,7 @@ function loadGroup(chatId) {
     history: Array.isArray(g.history) ? g.history : [],
     lastActive: num(g.lastActive, 0),
     nextIdleChat: num(g.nextIdleChat, 0),
+    lastDailyAt: num(g.lastDailyAt, 0),
     // Профили участников: { "<senderId>": { name, facts: [{text, ts}] } }.
     profiles: g.profiles && typeof g.profiles === 'object' ? g.profiles : {},
     // Внутренние шутки/мемы компании: [{ text, hits, ts }].

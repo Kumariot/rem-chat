@@ -670,6 +670,83 @@ async function lawVerdict({ situation = '', chat = '0' }) {
   return { segments: filter.segments(clean || 'хз, по правилам чётко не прописано') };
 }
 
+// Вечерняя сводка: раз в день, ~в 23:00, собрать статистику чата за сегодня,
+// выделить пару человек и придумать им забавные описания по поведению. Собирается
+// только из реальных сообщений сегодняшнего дня; если скучно — не постим.
+async function dailySummary({ chat, force = false }) {
+  const global = people.loadGlobal();
+  const group = people.loadGroup(chat);
+  const now = Date.now();
+  const dayStart = new Date();
+  dayStart.setHours(0, 0, 0, 0);
+  const from = dayStart.getTime();
+
+  // Не чаще раза в сутки (кроме принудительного теста).
+  if (!force && group.lastDailyAt && group.lastDailyAt >= from) return null;
+
+  const today = group.history.filter((m) => (m.ts || 0) >= from);
+  if (today.length < 8) return null; // слишком мало движения за день
+
+  // Считаем активность по именам (кто сколько реплик написал).
+  const counts = new Map();
+  for (const m of today) {
+    if (m.role !== 'user') continue;
+    const name = (m.name || '').trim();
+    if (!name) continue;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (!ranked.length) return null;
+
+  // Текст дня для модели (кто что писал) — ограничим, чтобы не раздувать.
+  const lines = today.slice(-120).map((m) => {
+    const who = m.role === 'assistant' ? 'ты' : m.name || 'кто-то';
+    return `${who}: ${m.content}`;
+  });
+  const transcript = lines.join('\n').slice(0, 6000);
+  const top = ranked.slice(0, 6).map(([n, c]) => `${n} — ${c} сообщ.`).join(', ');
+
+  const sys = [
+    isSantaChat(chat) ? readGroupContext() : '',
+    '# ЗАДАЧА: ВЕЧЕРНЯЯ СВОДКА ЧАТА',
+    'Ты подводишь итоги дня в этом чате. Сделай короткий пост-сводку (3-6 коротких',
+    'строк, живой речью, строчными, с эмодзи по чуть-чуть):',
+    '- общий вайб дня: о чём говорили, сколько было активности;',
+    '- выдели 2-3 самых активных/колоритных людей и придумай каждому забавное',
+    '  описание по их реальному поведению из переписки (метко, смешно, но по-доброму —',
+    '  без настоящих оскорблений и без унижения);',
+    '- можно «награды»: «самый ноющий», «главный спамер», «философ дня» и т.п.',
+    'Опирайся только на то, что реально было в чате. Не выдумывай событий.',
+    `Счёт по людям: ${top}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  let raw;
+  try {
+    raw = await enqueue(() =>
+      upstream.chatStreamPatient({
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: `Переписка за сегодня:\n"""\n${transcript}\n"""` },
+        ],
+        sessionId: `rem-daily-${chat}-${crypto.randomUUID().slice(0, 6)}`,
+        model: global.model,
+      })
+    );
+  } catch (err) {
+    console.log(`[daily] модель не ответила: ${err.message}`);
+    return null;
+  }
+
+  const clean = filter.stripCosmetic(mood.parseState(raw.trim()).clean).text;
+  if (!clean) return null;
+
+  group.lastDailyAt = now;
+  people.saveGroup(group);
+  return { segments: filter.segments(clean), chat };
+}
+
 // Выбрать, в какую группу вклиниться: самая свежая, где недавно говорили, и где
 // уже наступило её время. В давно забытые беседы просто так не лезем — это спам.
 function pickIdleGroup(now = Date.now()) {
@@ -851,6 +928,7 @@ module.exports = {
   observeGroup,
   reactToMembership,
   lawVerdict,
+  dailySummary,
   queueLength,
 };
 
