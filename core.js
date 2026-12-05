@@ -685,7 +685,10 @@ async function dailySummary({ chat, force = false }) {
   if (!force && group.lastDailyAt && group.lastDailyAt >= from) return null;
 
   const today = group.history.filter((m) => (m.ts || 0) >= from);
-  if (today.length < 8) return null; // слишком мало движения за день
+  if (today.length < 8) {
+    console.log(`[daily] мало сообщений: ${today.length}`);
+    return null;
+  }
 
   // Считаем активность по именам (кто сколько реплик написал).
   const counts = new Map();
@@ -743,7 +746,10 @@ async function dailySummary({ chat, force = false }) {
   }
 
   const clean = filter.stripCosmetic(mood.parseState(raw.trim()).clean).text;
-  if (!clean) return null;
+  if (!clean) {
+    console.log(`[daily] пустой после фильтра, raw len=${raw.length}`);
+    return null;
+  }
 
   group.lastDailyAt = now;
   people.saveGroup(group);
