@@ -238,14 +238,25 @@ async function start() {
       // 1) Само сообщение — картинка: распознаём с шансом 1 к VISION_1IN.
       // 2) ИЛИ на картинку ответили И позвали «Рэм» — тогда распознаём всегда
       //    (её прямо просят посмотреть), даже на текстовом реплае.
-      const targetImage = isImageMsg(message) ? message : null;
-      const repliedImage = !targetImage ? await resolveRepliedImage(message, isImageMsg) : null;
+      const selfImage = isImageMsg(message);
+      const targetImage = selfImage ? message : null;
+      // Если само сообщение не картинка, но это реплай — ищем картинку в оригинале
+      // только когда её позвали (иначе незачем дёргать платный API).
+      const wantReplyImage = !targetImage && Boolean(message.replyTo) && !named && !replyingToMe
+        ? false
+        : !targetImage && Boolean(message.replyTo);
+      const repliedImage = wantReplyImage ? await resolveRepliedImage(message, isImageMsg) : null;
 
-      if (targetImage && Math.random() < 1 / VISION_1IN) {
-        visionDesc = await describeMediaImage(client, targetImage, vision);
+      if (targetImage) {
+        const luck = Math.random() < 1 / VISION_1IN;
+        console.log(`[vision] self image, roll=${luck ? 'hit' : 'miss'}`);
+        if (luck) visionDesc = await describeMediaImage(client, targetImage, vision);
       } else if (repliedImage && (named || replyingToMe || GROUP_REPLY_ALL)) {
         // На картинку ответили и позвали — распознаём оригинал без кубика.
+        console.log('[vision] replied image + addressed, recognizing');
         visionDesc = await describeMediaImage(client, repliedImage.message, vision);
+      } else if (message.replyTo) {
+        console.log(`[vision] reply but no image/call (named=${named} replyToMe=${replyingToMe})`);
       }
 
       const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
@@ -254,6 +265,7 @@ async function start() {
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
           `replyToMe=${replyingToMe} addressed=${named} chime=${chime} ` +
+          `selfImg=${selfImage} repliedImg=${Boolean(repliedImage)} ` +
           `vision=${visionDesc ? 'да' : '-'} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
       if (!triggered) return; // просто болталка в беседе — молчим
@@ -429,13 +441,38 @@ async function handleServiceUpdate(update, client, me, Api) {
 // или оригинал не картинка.
 async function resolveRepliedImage(message, isImage) {
   if (!message.replyTo) return null;
+  // 1) Встроенный способ — умеет и группы/каналы (InputMessageReplyTo).
   try {
     const orig = await message.getReplyMessage();
+    console.log(
+      `[vision] getReplyMessage => ${orig ? orig.className : 'none'} ` +
+        `photo=${Boolean(orig?.photo)} media=${orig?.media?.className || '-'} ` +
+        `doc=${orig?.document?.mimeType || '-'}`
+    );
     if (orig && isImage(orig)) return { message: orig };
-  } catch {
-    /* не смогли достать оригинал — не страшно */
+  } catch (err) {
+    console.log(`[vision] getReplyMessage err: ${err.message}`);
+  }
+  // 2) Запасной путь — достать по id среди последних сообщений чата.
+  const replyId = Number(message.replyTo.replyToMsgId);
+  if (replyId) {
+    try {
+      const peer = await message.getInputChat();
+      const list = await client_getMessagesByPeer(message, peer);
+      const orig = list.find((m) => Number(m.id) === replyId);
+      if (orig && isImage(orig)) return { message: orig };
+    } catch (err) {
+      console.log(`[vision] by-id err: ${err.message}`);
+    }
   }
   return null;
+}
+
+// Достаём сообщения чата через клиент, привязанный к сообщению (message._client).
+async function client_getMessagesByPeer(message, peer) {
+  const cl = message._client || message.client;
+  if (!cl) return [];
+  return cl.getMessages(peer, { limit: 40 });
 }
 
 // Скачать картинку из сообщения и описать через DeepSeek Vision. Возвращает
