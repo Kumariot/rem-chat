@@ -508,7 +508,9 @@ async function start() {
     }
   };
   setInterval(async () => {
-    if (new Date().getHours() !== DAILY_HOUR) return;
+    const h = new Date().getHours();
+    console.log(`[daily-tick] hour=${h} target=${DAILY_HOUR} groups=${knownGroups().length}`);
+    if (h !== DAILY_HOUR) return;
     for (const chat of knownGroups()) {
       try {
         const out = await core.dailySummary({ chat });
