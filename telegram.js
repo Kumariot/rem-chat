@@ -480,11 +480,14 @@ async function client_getMessagesByPeer(message, peer) {
 async function describeMediaImage(client, msg, visionMod) {
   try {
     const buf = await client.downloadMedia(msg, {});
+    console.log(`[vision] download => ${buf && buf.length ? buf.length + ' bytes' : 'empty'}`);
     if (!buf || !buf.length) return '';
     const mime =
       msg.document?.mimeType || (msg.sticker ? 'image/png' : 'image/jpeg');
     // Vision лучше жуёт png/jpeg; webp/gif перекодировать не умеем — отдаём как есть.
-    return await visionMod.describeImage(buf, mime);
+    const desc = await visionMod.describeImage(buf, mime);
+    console.log(`[vision] describe mime=${mime} => ${desc ? desc.length + ' chars' : 'EMPTY'}`);
+    return desc;
   } catch (err) {
     console.log(`[vision] не смогла скачать/распознать: ${err.message}`);
     return '';
