@@ -182,17 +182,20 @@ async function start() {
     if (!rawText && !media) return; // что-то совсем не распознаваемое — молчим
 
     const isPrivate = Boolean(message.isPrivate);
-    // Группу определяем по типу пира, а не только по message.isGroup: у мегагруппы
-    // (PeerChannel) isGroup бывает undefined, пока gramjs не подгрузил данные чата.
+    // Всё, что не личка и не широковещательный канал, — групповой чат. Определяем
+    // по факту: у мегагруппы message.isGroup бывает undefined, а peerId — PeerChannel.
     const peerType = message.peerId?.className || '';
-    const isGroup = !isPrivate && (peerType === 'PeerChannel' || peerType === 'PeerChat');
-    const isBroadcastChannel =
-      peerType === 'PeerChannel' && message.isChannel === true && message.isGroup === false;
+    const isBroadcastChannel = message.isChannel === true && message.isGroup === false;
+    const isGroup = !isPrivate && !isBroadcastChannel;
+    console.log(
+      `[peer]${isPrivate ? ' dm' : ' grp'} type=${peerType || '?'} isGroup=${message.isGroup} ` +
+        `isChannel=${message.isChannel} chat=${message.chatId}`
+    );
 
     // В группе отвечает только по обращению или реплаю на её сообщение.
     let triggered = false;
     let replyTo;
-    if (isGroup && !isBroadcastChannel) {
+    if (isGroup) {
       const replyingToMe = await isReplyToMe(message, me, client);
       triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
       console.log(
@@ -202,7 +205,7 @@ async function start() {
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
     } else if (!isPrivate) {
-      return; // каналы и прочее не слушаем
+      return; // широковещательные каналы не слушаем
     }
 
     const caption = cleanText(rawText);
