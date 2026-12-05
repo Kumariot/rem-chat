@@ -316,6 +316,22 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
 
   // Что она уже знает про участников этой группы и про её внутренние шутки.
   let groupMemory = group ? buildGroupMemory(chat, text) : '';
+  // Общий контекст групповой беседы: последние сообщения ВСЕХ участников (не
+  // только те, что адресованы ей). Важно для понимания общей картины, но модель
+  // должна брать из этого только то, что по теме к текущей реплике.
+  let groupTranscript = '';
+  if (group) {
+    try {
+      const g = people.loadGroup(chat);
+      const lines = (g.history || [])
+        .slice(-24)
+        .map((m) => `${m.role === 'assistant' ? 'ты' : m.name || 'кто-то'}: ${m.content}`)
+        .join('\n');
+      if (lines) groupTranscript = lines;
+    } catch {
+      /* нет истории — не страшно */
+    }
+  }
   // Если в группе всплыло имя знакомого — явно скажем, что это тот же человек,
   // что и в личке/памяти. Иначе она отвечает «не знаю кто это», хотя знает его.
   if (group && other) {
@@ -356,6 +372,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       group,
       santa,
       groupMemory,
+      groupTranscript,
     },
     recall: await groupRecall({ thread, text, mem, person, group }),
     sendTurns,
