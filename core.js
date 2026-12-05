@@ -281,9 +281,12 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
   const memPerson = chatKey === '0' ? person.id : `${person.id}@${chatKey}`;
 
   thread.push({ role: 'user', content: text, ts: Date.now() });
-  // Основную ленту дублируем, чтобы веб-история/проактивка «видели» разговор,
-  // даже если он идёт в группе.
-  person.history.push({ role: 'user', content: text, ts: Date.now() });
+  // Основную ленту (person.history) ведём ТОЛЬКО для лички. Раньше сюда же
+  // дублировались реплики из групп — из-за этого проактивка считала, что человек
+  // «писал ей», и лезла к нему в ЛС. Групповые ленты живут отдельно в chats[key].
+  if (chatKey === '0') {
+    person.history.push({ role: 'user', content: text, ts: Date.now() });
+  }
   person.patience = clamp(person.patience + mood.patienceDelta(text, thread), 0, 100);
   person.lastSeen = Date.now();
   person.pingsSinceHim = 0;
@@ -406,7 +409,7 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
     ts: Date.now(),
   };
   thread.push(answer);
-  person.history.push(answer);
+  if (chatKey === '0') person.history.push(answer); // главная лента — только личка
 
   // Имя и возраст ловим ещё и регуляркой: модель кладёт их в служебную строку не
   // каждый раз, а терять их нельзя.
@@ -630,9 +633,15 @@ async function maybePing({ id, name = '' }) {
   if (!global.proactive) return null;
 
   const person = people.load(id, name);
-  const last = person.history[person.history.length - 1];
+
+  // Напоминание в личку — ТОЛЬКО тем, кто писал ей именно в личку. Иначе она
+  // лезет в ЛС к людям, которые всего лишь болтали в группе (их реплики тоже
+  // лежат в person.history). Ключ личного чата — '0'.
+  const dm = person.chats['0'] || [];
+  if (!dm.some((m) => m.role === 'user')) return null; // в личке он ни разу не писал
+
+  const last = dm[dm.length - 1];
   if (!last) return null; // разговора ещё не было — молчим
-  if (!person.history.some((m) => m.role === 'user')) return null; // он ни разу не писал
 
   const hour = new Date().getHours();
   const awake = hour >= 12 || hour <= 5; // сова: с полудня до пяти утра
@@ -645,6 +654,7 @@ async function maybePing({ id, name = '' }) {
     person,
     global,
     text: '',
+    history: dm,
     sendTurns: Math.max(8, Math.min(SEND_TURNS, HISTORY_TURNS)),
   });
   const nudge = {
