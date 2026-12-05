@@ -69,6 +69,22 @@ function addressed(text, me) {
   return false;
 }
 
+// Команда «Рэм закон [ситуация]». Возвращает:
+//   null — это не команда;
+//   ''   — команда без ситуации (надо попросить описать);
+//   текст — ситуация для разбора.
+function detectLawCommand(text, me) {
+  const t = String(text || '');
+  if (!addressed(t, me)) return null;
+  // «закон» (и формы: законы/закона/законе) в любом месте после обращения.
+  const m = t.match(/(?:^|\s)(?:закон[а-я]*)(?:\s+([\s\S]+))?$/i);
+  if (!m) return null;
+  // Отрезаем имя/упоминание из начала уже разобранной ситуации.
+  let situation = (m[1] || '').trim();
+  situation = situation.replace(/^[:—\-,\s]+/, '');
+  return situation;
+}
+
 // Упоминания вырезаем из текста: она и так понимает, что говорят с ней.
 function cleanText(text) {
   return text
@@ -250,6 +266,30 @@ async function start() {
       if (followSubmitted) console.log(`[followup] ${sender}: продолжение после ответа`);
       // После этого хода «окно продолжения» больше не нужно.
       if (continueTalk) followUp.delete(`${chatId}|${`tg-${sender}`}`);
+
+      // Команда «Рэм закон [ситуация]»: разбор по правилам сервера. Не RP-ответ
+      // в обычном смысле — читает правила и выносит мнение, кто прав.
+      const law = detectLawCommand(rawText, me);
+      if (law !== null) {
+        const author = await message.getSender();
+        const name = [author?.firstName, author?.lastName].filter(Boolean).join(' ');
+        const peer = await message.getInputChat();
+        console.log(`[law] ${sender}: ситуация="${law.slice(0, 60)}"`);
+        try {
+          await client.markAsRead(peer);
+        } catch {
+          /* не критично */
+        }
+        try {
+          await typing(peer, true);
+          const { segments } = await core.lawVerdict({ situation: law, chat: chatId });
+          await deliver(peer, segments, message.id);
+        } catch (err) {
+          await typing(peer, false);
+          console.log(`[law] разбор не удался: ${err.message}`);
+        }
+        return;
+      }
 
       // Есть ли картинка в самом сообщении.
       const isImageMsg = (m) =>

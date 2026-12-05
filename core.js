@@ -46,6 +46,20 @@ function readGroupContext() {
 }
 const isSantaChat = (chat) => String(chat) === SANTA_MARIA_CHAT;
 
+// Правила сервера (для команды «Рэм закон»). Кэш на процесс.
+let _rulesCache = '';
+function readRules() {
+  if (_rulesCache) return _rulesCache;
+  try {
+    _rulesCache = require('fs')
+      .readFileSync(require('path').join(require('./paths').KNOWLEDGE_DIR, 'groups', 'santa-maria-rules.md'), 'utf8')
+      .trim();
+  } catch {
+    _rulesCache = '';
+  }
+  return _rulesCache;
+}
+
 // Сводка того, что она знает о людях этой группы и о её внутренних шутках. Помимо
 // профилей группы, подтягиваем то, что она уже знает о человеке из личных данных
 // (people + память): если в группе есть «Wrath» — это тот же Wrath, что и в ЛС,
@@ -604,6 +618,54 @@ async function reactToMembership({ kind, who, chat = '0' }) {
   return { segments: filter.segments(finalText) };
 }
 
+// «Рэм закон <ситуация>»: разбор по правилам сервера. Без ситуации — просит
+// описать. С ситуацией — читает правила и выносит, кто прав/кто нарушил.
+async function lawVerdict({ situation = '', chat = '0' }) {
+  const global = people.loadGlobal();
+  const rules = readRules();
+  const context = isSantaChat(chat) ? readGroupContext() : '';
+
+  if (!situation.trim()) {
+    const ask = filter.segments('так, у меня правила штата под рукой. расскажи, что случилось — кто, что сделал и как, и я разберу, кто прав');
+    return { segments: ask };
+  }
+
+  const sys = [
+    context,
+    '# ПРАВИЛА ШТАТА (используй их при разборе)',
+    rules || 'Правил под рукой нет.',
+    '',
+    '# ЗАДАЧА',
+    'Тебя попросили разобрать ситуацию по правилам Santa Maria. Ответь по-человечески,',
+    'в своём тёплом характере: назови конкретные пункты правил (номера), объясни, кто',
+    'прав, а кто нарушил, и что ему грозит. Без официоза, можно с лёгкой шуткой, но',
+    'по делу и беспристрастно. Если правил не хватает для вывода — честно скажи.',
+    'Коротко: 2-4 фразы.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  let raw;
+  try {
+    raw = await enqueue(() =>
+      upstream.chatStreamPatient({
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: situation.slice(0, 1200) },
+        ],
+        sessionId: `rem-law-${chat}-${crypto.randomUUID().slice(0, 6)}`,
+        model: global.model,
+      })
+    );
+  } catch (err) {
+    console.log(`[law] модель не ответила: ${err.message}`);
+    return { segments: filter.segments('правила есть, а связи нет. повтори чуть позже') };
+  }
+
+  const clean = filter.stripCosmetic(mood.parseState(raw.trim()).clean).text;
+  return { segments: filter.segments(clean || 'хз, по правилам чётко не прописано') };
+}
+
 // Выбрать, в какую группу вклиниться: самая свежая, где недавно говорили, и где
 // уже наступило её время. В давно забытые беседы просто так не лезем — это спам.
 function pickIdleGroup(now = Date.now()) {
@@ -784,6 +846,7 @@ module.exports = {
   maybeIdleChat,
   observeGroup,
   reactToMembership,
+  lawVerdict,
   queueLength,
 };
 
