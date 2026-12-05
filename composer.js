@@ -236,6 +236,7 @@ function build({ history = [], state = {}, recall = '', sendTurns = Infinity } =
     state.gap || '',
     `Твоё настроение: ${moodWord(mood)} (${mood}).`,
     `Отношение к нему: ${trustWord(trust)} (${trust}).`,
+    state.genderHint || '',
     patienceWord(patience),
     state.stale?.length
       ? `Ты уже недавно поминала: ${state.stale.join(', ')}. Хватит, найди другое.`

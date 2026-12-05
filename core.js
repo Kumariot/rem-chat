@@ -324,6 +324,13 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       (otherFacts ? `Вот что ты о нём помнишь:\n${otherFacts}` : 'Ты его знаешь, он свой.');
   }
 
+  // Пол собеседника (по имени, если не задан) — чтобы обращаться «она/он» верно.
+  const myGender = person.gender || people.guessGender(person.name);
+  let genderHint = '';
+  if (myGender) {
+    genderHint = `Ты говоришь сейчас с ${myGender === 'f' ? 'девушкой (обращайся к ней в женском роде)' : 'парнем (обращайся к нему в мужском роде)'}.`;
+  }
+
   return composer.build({
     history: thread,
     state: {
@@ -334,6 +341,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       gap,
       stale: mood.staleDetails(thread),
       sticky: person.sticky,
+      genderHint,
       refs: await memory.refs({ text }),
       gossip: text ? await memory.gossip({ text, person: mem }) : '',
       brief: await memory.brief(4, mem),
