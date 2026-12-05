@@ -13,6 +13,7 @@ const path = require('path');
 
 const core = require('./core');
 const people = require('./people');
+const vision = require('./vision');
 
 const { DATA_DIR } = require('./paths');
 const SESSION_FILE = path.join(DATA_DIR, 'telegram.session');
@@ -33,6 +34,8 @@ const GROUP_REPLY_ALL = process.env.REM_TG_GROUP_ALL === '1';
 // Шанс вклиниться в случайное обычное сообщение в группе (без обращения к ней).
 // 1 к 30 по умолчанию — редко, но заметно, как живой человек иногда вставляет слово.
 const CHIME_CHANCE = Number(process.env.REM_TG_CHIME_1IN) || 30;
+// Шанс распознать и прокомментировать картинку в группе (1 к 5 по умолчанию).
+const VISION_1IN = Number(process.env.REM_TG_VISION_1IN) || 5;
 
 function load() {
   try {
@@ -218,15 +221,37 @@ async function start() {
     let triggered = false;
     let replyTo;
     let chimed = false;
+    // Куда в итоге пойдёт текст: описание картинки, распознанной через vision.
+    let visionDesc = '';
     if (isGroup) {
       const replyingToMe = await isReplyToMe(message, me, client);
       const named = addressed(rawText, me);
+
+      // Распознавание картинок — только в группе и только на фото/стикер/гиф-
+      // image. Шанс 1 к VISION_1IN. Скачиваем и описываем через DeepSeek Vision.
+      const isImage = Boolean(message.photo) || Boolean(message.sticker) ||
+        (message.document && /^image\//.test(message.document.mimeType || '')) || Boolean(message.gif);
+      if (isImage && Math.random() < 1 / VISION_1IN) {
+        try {
+          const buf = await client.downloadMedia(message, {});
+          if (buf && buf.length) {
+            const mime =
+              message.document?.mimeType ||
+              (message.sticker ? 'image/webp' : 'image/jpeg');
+            visionDesc = await vision.describeImage(buf, mime.replace('webp', 'png'));
+          }
+        } catch (err) {
+          console.log(`[vision] не смогла скачать/распознать: ${err.message}`);
+        }
+      }
+
       const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
-      triggered = replyingToMe || named || GROUP_REPLY_ALL || chime;
-      chimed = chime && !GROUP_REPLY_ALL;
+      triggered = replyingToMe || named || GROUP_REPLY_ALL || chime || Boolean(visionDesc);
+      chimed = (chime || Boolean(visionDesc)) && !GROUP_REPLY_ALL;
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
-          `replyToMe=${replyingToMe} addressed=${named} chime=${chime} -> ${triggered ? 'ANSWER' : 'skip'}`
+          `replyToMe=${replyingToMe} addressed=${named} chime=${chime} ` +
+          `vision=${visionDesc ? 'да' : '-'} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
@@ -235,9 +260,10 @@ async function start() {
     }
 
     const caption = cleanText(rawText);
-    // Пусто, если пришёл только стикер/фото: тогда в реплику уйдёт маркер медиа,
-    // и она ответит так, будто ей правда прислали картинку (не «увидев», но заметив).
-    const text = [caption, media].filter(Boolean).join(' ').trim();
+    // Если распознали картинку — в реплику идёт её описание (она реально «увидела»),
+    // иначе обычный маркер медиа/подпись.
+    const mediaLabel = visionDesc ? `[картинка: ${visionDesc}]` : media;
+    const text = [caption, mediaLabel].filter(Boolean).join(' ').trim();
     if (!text) return;
 
     const author = await message.getSender();
