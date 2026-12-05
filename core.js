@@ -730,16 +730,18 @@ async function dailySummary({ chat, force = false }) {
 
   let raw;
   try {
-    raw = await enqueue(() =>
-      upstream.chatStreamPatient({
-        messages: [
-          { role: 'system', content: sys },
-          { role: 'user', content: `Переписка за сегодня:\n"""\n${transcript}\n"""` },
-        ],
-        sessionId: `rem-daily-${chat}-${crypto.randomUUID().slice(0, 6)}`,
-        model: global.model,
-      })
-    );
+    console.log(`[daily] запрос к модели, транскрипт ${transcript.length} симв.`);
+    // Сводка — разовое событие, в общую очередь чата её не ставим: иначе она
+    // ждёт за чужими ответами и может зависнуть. Шлём напрямую, с повторами.
+    raw = await upstream.chatStreamPatient({
+      messages: [
+        { role: 'system', content: sys },
+        { role: 'user', content: `Переписка за сегодня:\n"""\n${transcript}\n"""` },
+      ],
+      sessionId: `rem-daily-${chat}-${crypto.randomUUID().slice(0, 6)}`,
+      model: global.model,
+    });
+    console.log(`[daily] модель ответила, ${raw.length} симв.`);
   } catch (err) {
     console.log(`[daily] модель не ответила: ${err.message}`);
     return null;
