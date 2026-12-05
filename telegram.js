@@ -170,11 +170,16 @@ async function start() {
   // сообщение в том же чате в течение FOLLOWUP_MS она тоже подхватит — даже без
   // «Рэм» в тексте и без реплая. Ключ — «chat|senderId».
   const followUp = new Map(); // key -> until (ms)
-  const FOLLOWUP_MS = Number(process.env.REM_TG_FOLLOWUP_MS) || 15000;
+  const FOLLOWUP_MS = Number(process.env.REM_TG_FOLLOWUP_MS) || 30000;
   const markFollowUp = (chat, sender) => followUp.set(`${chat}|${sender}`, Date.now() + FOLLOWUP_MS);
   const hasFollowUp = (chat, sender, now = Date.now()) => {
     const until = followUp.get(`${chat}|${sender}`);
     return Boolean(until) && now < until;
+  };
+  // Пока человек продолжает писать в открытом окне — продлеваем его, чтобы
+  // связный диалог не обрывался на середине.
+  const extendFollowUp = (chat, sender) => {
+    if (hasFollowUp(chat, sender)) markFollowUp(chat, sender);
   };
 
   const typing = async (peer, on) => {
@@ -264,8 +269,8 @@ async function start() {
       const named = addressed(rawText, me);
       followSubmitted = continueTalk && !named && !replyingToMe;
       if (followSubmitted) console.log(`[followup] ${sender}: продолжение после ответа`);
-      // После этого хода «окно продолжения» больше не нужно.
-      if (continueTalk) followUp.delete(`${chatId}|${`tg-${sender}`}`);
+      // Окно НЕ закрываем сразу: пока он пишет в нём — продлеваем (см. ниже, после
+      // ответа). Так связный разговор не обрывается на полуслове.
 
       // Команда «Рэм закон [ситуация]»: разбор по правилам сервера. Не RP-ответ
       // в обычном смысле — читает правила и выносит мнение, кто прав.
@@ -404,9 +409,10 @@ async function start() {
       if (isGroup && segments.length) {
         people.appendGroupAssistant({ chat: chatKey, text: segments.map((s) => s.text).join(' ') });
       }
-      // Если её позвали и она ответила — открываем 5-секундное окно: допишет
-      // в течение него — подхватим без «Рэм» и без реплая.
-      if (isGroup && pendingCall) markFollowUp(chatKey, baseId);
+      // Если её позвали и она ответила — открываем окно продолжения. Если же это
+      // был уже ответ в рамках окна (followSubmitted) — продлеваем его: пока идёт
+      // связный диалог, окно живёт и человек успевает писать.
+      if (isGroup && (pendingCall || followSubmitted)) markFollowUp(chatKey, baseId);
       console.log(
         `[${id}] ответила ${segments.length} сообщ., промпт ${meta.promptChars}` +
           (meta.facts.length ? `, запомнила: ${meta.facts.join('; ')}` : '')
