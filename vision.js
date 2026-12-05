@@ -72,12 +72,25 @@ async function describeImage(buffer, mime = 'image/jpeg') {
         ],
       },
     ],
-    max_tokens: 160,
+    // deepseek-flash — reasoning-модель: часть бюджета уходит во внутренние
+    // рассуждения (reasoning_content). Мало токенов — content пуст (finish=length).
+    max_tokens: 1200,
   };
   try {
     const r = await postJson(`${VISION_BASE}/chat/completions`, payload, VISION_KEY);
-    const txt = r?.choices?.[0]?.message?.content || '';
-    return String(txt).trim();
+    const msg = r?.choices?.[0]?.message || {};
+    let txt = String(msg.content || '').trim();
+    // Если финального ответа нет, но модель наразмышляла — вытаскиваем последнюю
+    // осмысленную фразу из reasoning_content.
+    if (!txt && msg.reasoning_content) {
+      const lines = String(msg.reasoning_content)
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 20 && !/^\d+\./.test(l)); // без нумерованных пунктов-размышлений
+      txt = (lines[lines.length - 1] || '').replace(/^[^:]{1,40}:\s*/, '').trim();
+    }
+    console.log(`vision: finish=${r?.choices?.[0]?.finish_reason} len=${txt.length}`);
+    return txt;
   } catch (err) {
     console.log(`vision: ${err.message}`);
     return '';
