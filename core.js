@@ -347,6 +347,20 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
     genderHint = `Ты говоришь сейчас с ${myGender === 'f' ? 'девушкой (обращайся к ней в женском роде)' : 'парнем (обращайся к нему в мужском роде)'}.`;
   }
 
+  // Как зовут человека, которому она сейчас отвечает (без «тыка-в-воздух»): даём
+  // имя, чтобы иногда обращаться по нему — особенно в группе, где много людей.
+  const senderName = String(person.name || '').trim();
+  let nameHint = '';
+  if (senderName && group) {
+    nameHint =
+      `Сейчас тебе пишет «${senderName}». Отвечай ему. В группе важно, к кому ты ` +
+      `обращаешься, поэтому ЧАСТО зови по имени в начале («${senderName}, ...»), но ` +
+      'не в каждой реплике подряд — чтобы не звучало как робот. Если пойдёт серия ' +
+      'ответов одному человеку, имя можно опускать.';
+  } else if (senderName) {
+    nameHint = `Собеседника зовут «${senderName}» (по нику). Иногда можешь обратиться по имени.`;
+  }
+
   return composer.build({
     history: thread,
     state: {
@@ -358,6 +372,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       stale: mood.staleDetails(thread),
       sticky: person.sticky,
       genderHint,
+      nameHint,
       refs: await memory.refs({ text }),
       gossip: text ? await memory.gossip({ text, person: mem }) : '',
       brief: await memory.brief(4, mem),
