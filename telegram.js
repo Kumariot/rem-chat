@@ -312,6 +312,9 @@ async function start() {
     if (isGroup) {
       const who = name || String(sender);
       core.observeGroup({ chat: String(message.chatId), senderId: baseId, name: who, text });
+      // Автоматически фиксируем «кто есть кто» в этой группе: id → имя. Так она
+      // знает участников, даже если модель не выдала служебный тег.
+      if (name) people.memberProfile({ chat: String(message.chatId), senderId: baseId, name });
     }
 
     console.log(`[${id}]${isGroup ? ' (группа)' : ''} ${name}: ${text.slice(0, 80)}`);

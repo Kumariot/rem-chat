@@ -46,37 +46,106 @@ function readGroupContext() {
 }
 const isSantaChat = (chat) => String(chat) === SANTA_MARIA_CHAT;
 
-// Сводка того, что она знает о людях этой группы и о её внутренних шутках. Если в
-// реплике прозвучало имя/ник участника — он идёт первым и подробнее; остальные —
-// список «кто есть кто». Мемы — самые повторяемые.
+// Сводка того, что она знает о людях этой группы и о её внутренних шутках. Помимо
+// профилей группы, подтягиваем то, что она уже знает о человеке из личных данных
+// (people + память): если в группе есть «Wrath» — это тот же Wrath, что и в ЛС,
+// и она должна узнавать его по имени, а не спрашивать «кто это».
 function buildGroupMemory(chat, text = '') {
   try {
     const g = people.loadGroup(chat);
     const low = ` ${String(text).toLowerCase()} `;
+    const profiles = Object.entries(g.profiles || {});
+
+    // Карта «имя → ключ человека в people» для связи группового участника с личным.
+    const peopleByName = new Map();
+    try {
+      for (const p of people.list()) {
+        const n = String(p.name || '').split(/\s+/)[0].toLowerCase();
+        if (n) peopleByName.set(n, p.id);
+      }
+    } catch {
+      /* нет данных — обойдёмся профилями группы */
+    }
+
     const mentioned = [];
     const rest = [];
-    for (const [key, prof] of Object.entries(g.profiles || {})) {
+    const roster = []; // просто «кто есть в чате»: имена
+    for (const [key, prof] of profiles) {
+      const name = prof.name || key;
+      roster.push(name);
       const facts = (prof.facts || []).map((f) => f.text);
-      if (!facts.length) continue;
-      const nameLc = String(prof.name || '').toLowerCase();
+      // Личные знания о том же человеке (по совпадению имени) — тоже в копилку.
+      const pid = peopleByName.get(String(name).split(/\s+/)[0].toLowerCase());
+      if (pid) {
+        try {
+          const extra = memory.personFacts({ key: pid, text: '', limit: 4 });
+          // personFacts синхронный? нет — он async в sqlite; берём только профиль тут,
+          // личные факты добавляем отдельным синхронным снимком из brief (ниже).
+          void extra;
+        } catch {
+          /* пропустим */
+        }
+      }
+      const nameLc = String(name).toLowerCase();
       const hit = nameLc && low.includes(nameLc);
-      const entry = { name: prof.name || key, facts };
+      const entry = { name, facts };
       (hit ? mentioned : rest).push(entry);
     }
+
     const lines = [];
-    for (const e of mentioned.slice(0, 3)) lines.push(`про ${e.name}: ${e.facts.join('; ')}`);
-    for (const e of rest.slice(0, 6)) lines.push(`про ${e.name}: ${e.facts.join('; ')}`);
+    for (const e of mentioned.slice(0, 3)) {
+      lines.push(e.facts.length ? `про ${e.name}: ${e.facts.join('; ')}` : `${e.name} — свой в этом чате`);
+    }
+    for (const e of rest.slice(0, 8)) {
+      lines.push(e.facts.length ? `про ${e.name}: ${e.facts.join('; ')}` : `${e.name}`);
+    }
+
     const memes = (g.memes || [])
       .slice()
       .sort((a, b) => (b.hits || 1) - (a.hits || 1))
       .slice(0, 6)
       .map((m) => m.text);
+
     const out = [];
+    if (roster.length) {
+      out.push(`В этом чате есть: ${[...new Set(roster)].slice(0, 20).join(', ')}.`);
+    }
     if (lines.length) out.push(['Кого ты тут знаешь:', ...lines].join('\n'));
     if (memes.length) out.push(['Ваши внутренние шутки/обращения:', ...memes.map((m) => `- ${m}`)].join('\n'));
     return out.join('\n\n');
   } catch {
     return '';
+  }
+}
+
+// Что подставить в «что ты знаешь про него». В группе берём память чата и, если
+// это тот же человек, что и в личке (person.id), добавляем его личные факты —
+// чтобы она узнавала знакомых и в беседе.
+async function groupRecall({ thread, text, mem, person, group }) {
+  const primary = await memory.get({ history: thread, text, person: mem });
+  if (!group || mem === person.id) return primary;
+  try {
+    // Личное знание об этом человеке: и релевантное реплике, и «кто он такой»
+    // (personFacts) — чтобы она узнавала знакомого в группе, а не спрашивала.
+    const [personal, basics] = await Promise.all([
+      memory.get({ history: thread, text, person: person.id }),
+      memory.personFacts({ key: person.id, text, limit: 4 }),
+    ]);
+    const parts = [primary, personal, basics].filter(Boolean);
+    if (!parts.length) return '';
+    // Склеиваем без дублей строк.
+    const seen = new Set();
+    const out = [];
+    for (const block of parts) {
+      for (const line of block.split('\n')) {
+        if (!line.trim() || seen.has(line)) continue;
+        seen.add(line);
+        out.push(line);
+      }
+    }
+    return out.join('\n');
+  } catch {
+    return primary;
   }
 }
 
@@ -232,7 +301,14 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
   const otherFacts = other ? await memory.personFacts({ key: other.key, text, limit: 6 }) : '';
 
   // Что она уже знает про участников этой группы и про её внутренние шутки.
-  const groupMemory = group ? buildGroupMemory(chat, text) : '';
+  let groupMemory = group ? buildGroupMemory(chat, text) : '';
+  // Если в группе всплыло имя знакомого — явно скажем, что это тот же человек,
+  // что и в личке/памяти. Иначе она отвечает «не знаю кто это», хотя знает его.
+  if (group && other) {
+    groupMemory +=
+      `\n\nВ этом чате ${other.name} — тот же человек, что ты знаешь (не чужой). ` +
+      (otherFacts ? `Вот что ты о нём помнишь:\n${otherFacts}` : 'Ты его знаешь, он свой.');
+  }
 
   return composer.build({
     history: thread,
@@ -259,7 +335,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       santa,
       groupMemory,
     },
-    recall: await memory.get({ history: thread, text, person: mem }),
+    recall: await groupRecall({ thread, text, mem, person, group }),
     sendTurns,
   });
 }
