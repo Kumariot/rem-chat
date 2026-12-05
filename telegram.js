@@ -315,6 +315,31 @@ async function start() {
       // Окно НЕ закрываем сразу: пока он пишет в нём — продлеваем (см. ниже, после
       // ответа). Так связный разговор не обрывается на полуслове.
 
+      // Тихое «прочитала и отреагировала»: если её не зовут и она не собирается
+      // отвечать словами, иногда (на любой месседж ~1/15, на мем ~1/10) просто
+      // ставит эмодзи-реакцию и молчит. Так она «живая в чате», без спама текстом.
+      const willAnswer = named || replyingToMe || followSubmitted || GROUP_REPLY_ALL;
+      if (!willAnswer) {
+        const meme = isMemeLike({ text: rawText, media });
+        const chance = meme ? 1 / 10 : 1 / 15;
+        if (Math.random() < chance) {
+          // Для мема эмодзи подберём всегда (запасной 😂); для обычного текста —
+          // только если смысл явно подсказывает смайл, иначе не лепим что попало.
+          const emoji = pickReaction({ text: rawText, media, force: true }) || (meme ? '😂' : '');
+          if (emoji) {
+            const peer = await message.getInputChat();
+            console.log(`[quiet-react] ${sender}: ${emoji}${meme ? ' (мем)' : ''}`);
+            try {
+              await client.markAsRead(peer);
+            } catch {
+              /* не критично */
+            }
+            await reactTo(peer, message.id, emoji);
+            return;
+          }
+        }
+      }
+
       // Команда «Рэм закон [ситуация]»: разбор по правилам сервера. Не RP-ответ
       // в обычном смысле — читает правила и выносит мнение, кто прав.
       const law = detectLawCommand(rawText, me);
@@ -377,21 +402,6 @@ async function start() {
           await typing(peer, false);
           console.log(`[rating] рейтинг не удался: ${err.message}`);
         }
-        return;
-      }
-
-      // «Тихая реакция на мем»: если это мем/шутка/мемная картинка, с шансом 1 к 10
-      // она вместо текста просто ставит эмодзи и молчит. Только на мем, не на всё.
-      if (isMemeLike({ text: rawText, media }) && Math.random() < 1 / 10) {
-        const peer = await message.getInputChat();
-        const emoji = pickReaction({ text: rawText, media, force: true }) || '😂';
-        console.log(`[meme-react] ${sender}: ставлю ${emoji}, текстом не отвечаю`);
-        try {
-          await client.markAsRead(peer);
-        } catch {
-          /* не критично */
-        }
-        await reactTo(peer, message.id, emoji);
         return;
       }
 
