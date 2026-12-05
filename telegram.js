@@ -154,7 +154,7 @@ async function start() {
   // сообщение в том же чате в течение FOLLOWUP_MS она тоже подхватит — даже без
   // «Рэм» в тексте и без реплая. Ключ — «chat|senderId».
   const followUp = new Map(); // key -> until (ms)
-  const FOLLOWUP_MS = Number(process.env.REM_TG_FOLLOWUP_MS) || 10000;
+  const FOLLOWUP_MS = Number(process.env.REM_TG_FOLLOWUP_MS) || 15000;
   const markFollowUp = (chat, sender) => followUp.set(`${chat}|${sender}`, Date.now() + FOLLOWUP_MS);
   const hasFollowUp = (chat, sender, now = Date.now()) => {
     const until = followUp.get(`${chat}|${sender}`);
@@ -601,4 +601,5 @@ async function isReplyToMe(message, me, client) {
 }
 
 module.exports = { start };
+
 
