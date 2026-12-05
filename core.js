@@ -368,14 +368,9 @@ function pickIdleGroup(now = Date.now()) {
     const g = people.loadGroup(chat);
     if (!g.history.length) continue;
     if (now - g.lastActive > IDLE_CHAT_ACTIVE_MS) continue; // уснувшая беседа
+    // Если время ещё не выставляли — считаем, что оно наступило: группа активна
+    // и есть о чём говорить. Время на следующий раз поставим после отправки.
     if (g.nextIdleChat && now < g.nextIdleChat) continue; // ещё не её время
-    // Первый раз задаём расписание и в этот раз молчим.
-    if (!g.nextIdleChat) {
-      g.nextIdleChat =
-        (g.lastActive || now) + IDLE_CHAT_EVERY_MS * 0.5 + Math.random() * IDLE_CHAT_JITTER_MS;
-      people.saveGroup(g);
-      continue;
-    }
     if (!best || g.lastActive > best.lastActive) best = g;
   }
   return best;
