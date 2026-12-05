@@ -27,6 +27,25 @@ const SESSION_TURNS = Number(process.env.REM_SESSION_TURNS) || 40;
 // Пауза между обращениями к DeepSeek. Меньше — начинаются отказы по частоте.
 const PACE_MS = Number(process.env.REM_PACE_MS) || 7000;
 
+// Контекст сервера Santa Maria подключается ТОЛЬКО в этом групповом чате.
+// В остальных группах и в личке его нет. Значение — chatId группы (как приходит
+// в Telegram: для мегагруппы это «-100…»). Настраивается переменной окружения.
+const SANTA_MARIA_CHAT = String(process.env.REM_SANTA_CHAT || '-1005632949891');
+
+let _groupCtxCache = '';
+function readGroupContext() {
+  if (_groupCtxCache) return _groupCtxCache;
+  try {
+    _groupCtxCache = require('fs')
+      .readFileSync(require('path').join(require('./paths').KNOWLEDGE_DIR, 'groups', 'santa-maria.md'), 'utf8')
+      .trim();
+  } catch {
+    _groupCtxCache = '';
+  }
+  return _groupCtxCache;
+}
+const isSantaChat = (chat) => String(chat) === SANTA_MARIA_CHAT;
+
 const clamp = people.clamp;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -162,10 +181,12 @@ function scheduleIdleChat(person, now = Date.now()) {
 
 // Сборка промпта для одного хода. Вынесено отдельно, потому что нужно и на ответ,
 // и на реплику по своей инициативе.
-async function compose({ person, global, text, sendTurns, history, memPerson }) {
+async function compose({ person, global, text, sendTurns, history, memPerson, chat = '0' }) {
   // history — реплики именно текущего чата (в группе у каждого чата своя лента).
   // person.history — «основная» лента; на случай, если чат пришёл пустым.
   const thread = (history && history.length ? history : person.history).slice(-HISTORY_TURNS);
+  const group = String(chat) !== '0';
+  const santa = isSantaChat(chat);
   const gap = mood.gapPhrase(person.lastSeen ? Date.now() - person.lastSeen : 0);
   // Пространство памяти: собеседник + чат. Один и тот же человек в разных
   // беседах — это разные контексты, и знания не должны перетекать между ними.
@@ -194,6 +215,11 @@ async function compose({ person, global, text, sendTurns, history, memPerson }) 
       otherFacts,
       examples: await memory.rag({ text, kind: 'пример', limit: 8 }),
       badExamples: await memory.rag({ text, kind: 'стоп', limit: 4 }),
+      // Контекст сервера — только для Santa Maria. В других группах и в личке
+      // его нет, чтобы она не думала, что весь мир — это GTA RP.
+      groupContext: santa ? readGroupContext() : '',
+      group,
+      santa,
     },
     recall: await memory.get({ history: thread, text, person: mem }),
     sendTurns,
@@ -205,7 +231,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson }) 
 // chat — идентификатор конкретного чата (личка '0', группа — её chat_id). У
 // каждого чата своя лента и своё пространство памяти: в группе она помнит каждого
 // человека отдельно, но не тянет в беседу личные признания из лички.
-async function reply({ id, name = '', text, chat = '0', onEvent = () => {} }) {
+async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent = () => {} }) {
   const person = people.load(id, name);
   const global = people.loadGlobal();
   const chatKey = String(chat);
@@ -231,10 +257,23 @@ async function reply({ id, name = '', text, chat = '0', onEvent = () => {} }) {
     text,
     history: thread,
     memPerson,
+    chat: chatKey,
     sendTurns: Math.max(8, Math.min(SEND_TURNS, HISTORY_TURNS)),
   });
   person.needBrief = false;
   person.sticky = built.sticky;
+
+  // Редкая «вставка» в чужую беседу: её никто не спрашивал, поэтому реплика
+  // должна быть короткой и по делу — подколка/реакция, а не развёрнутый ответ.
+  if (chimed) {
+    built.messages.push({
+      role: 'system',
+      content:
+        'Тебя прямо не спрашивали, ты просто вклинилась в беседу. Одна короткая ' +
+        'реплика по поводу сказанного — реакция, мнение или шутка. Без приветствий ' +
+        'и без попыток завязать разговор с нуля.',
+    });
+  }
 
   const raw = await enqueue(() =>
     upstream.chatStreamPatient({
@@ -352,6 +391,50 @@ function observeGroup({ chat, senderId = '', name = '', text = '' }) {
   people.appendGroup({ chat, text, name });
 }
 
+// Реакция на вход/выход участника в группе. На добавление — шутливое приветствие,
+// на исключение — сарказм. Собирается моделью в характере, но с чёткой задачей.
+async function reactToMembership({ kind, who, chat = '0' }) {
+  const global = people.loadGlobal();
+  const santa = isSantaChat(chat);
+  const context = santa ? readGroupContext() : '';
+
+  const sys = [
+    context,
+    '# ЗАДАЧА',
+    kind === 'add'
+      ? `В группу добавили: ${who}. Поздоровайся по-свойски и с шуткой — коротко, ` +
+        'одна-две фразы, живой речью, строчными, без списков и без официоза.'
+      : `Из группы ушёл/исключили: ${who}. Отреагируй саркастично, с иронией — ` +
+        'коротко, одна-две фразы, живой речью, строчными, без злости и без морали.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  let raw;
+  try {
+    raw = await enqueue(() =>
+      upstream.chatStreamPatient({
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: kind === 'add' ? `${who} зашёл в чат` : `${who} вышел из чата` },
+        ],
+        sessionId: `rem-member-${chat}-${crypto.randomUUID().slice(0, 6)}`,
+        model: global.model,
+      })
+    );
+  } catch (err) {
+    console.log(`[service] модель не ответила: ${err.message}`);
+    // Запасной вариант, если модель недоступна.
+    const fallback =
+      kind === 'add' ? `о, ${who}, заходи, устраивайся` : `${who} свалил. ну и ладно`;
+    return { segments: filter.segments(fallback) };
+  }
+
+  const clean = filter.stripCosmetic(mood.parseState(raw.trim()).clean).text;
+  const finalText = clean || (kind === 'add' ? `о, ${who}, заходи` : `${who} свалил. ну и ладно`);
+  return { segments: filter.segments(finalText) };
+}
+
 // Выбрать, в какую группу вклиниться: самая свежая, где недавно говорили, и где
 // уже наступило её время. В давно забытые беседы просто так не лезем — это спам.
 function pickIdleGroup(now = Date.now()) {
@@ -406,6 +489,7 @@ async function maybeIdleChat() {
     text: '',
     history: group.history,
     memPerson: mem,
+    chat: group.chat,
     sendTurns: 0,
   });
 
@@ -518,6 +602,13 @@ async function maybePing({ id, name = '' }) {
   return { segments };
 }
 
-module.exports = { reply, maybePing, maybeIdleChat, observeGroup, queueLength };
+module.exports = {
+  reply,
+  maybePing,
+  maybeIdleChat,
+  observeGroup,
+  reactToMembership,
+  queueLength,
+};
 
 

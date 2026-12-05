@@ -304,6 +304,9 @@ function build({ history = [], state = {}, recall = '', sendTurns = Infinity } =
       pairBlock('meta/deflections.jsonl', 8, 'вопрос', 'ответ'),
       TRIGGERS.deflections,
     ],
+    // Контекст сервера Santa Maria — только в этом групповом чате. В личке и
+    // других группах пусто, чтобы она не путала личную переписку с РП-сервером.
+    ['ГДЕ ТЫ СЕЙЧАС СИДИШЬ', state.groupContext || '', true],
     ['РЕАЛЬНЫЙ МИР', readText('meta/reality.md'), true],
     ['ЧТО ТЫ ЗА ЧЕЛОВЕК', readText('persona/values.md')],
     // Конкретные названия. Не по триггеру, а всегда: перечислить в регулярке все

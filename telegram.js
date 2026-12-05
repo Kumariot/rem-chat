@@ -30,6 +30,9 @@ const TRIGGER_NAMES = String(process.env.REM_TG_NAMES || 'рэм,рэмм,rem')
   .filter(Boolean);
 // Отвечать в группах без явного обращения (если хочется болтливее) — по умолчанию нет.
 const GROUP_REPLY_ALL = process.env.REM_TG_GROUP_ALL === '1';
+// Шанс вклиниться в случайное обычное сообщение в группе (без обращения к ней).
+// 1 к 30 по умолчанию — редко, но заметно, как живой человек иногда вставляет слово.
+const CHIME_CHANCE = Number(process.env.REM_TG_CHIME_1IN) || 30;
 
 function load() {
   try {
@@ -39,6 +42,7 @@ function load() {
       Api: require('telegram').Api,
       StringSession: require('telegram/sessions').StringSession,
       NewMessage: require('telegram/events').NewMessage,
+      Raw: require('telegram/events').Raw,
     };
   } catch {
     return null;
@@ -129,7 +133,7 @@ async function start() {
     return null;
   }
 
-  const { TelegramClient, Api, StringSession, NewMessage } = lib;
+  const { TelegramClient, Api, StringSession, NewMessage, Raw } = lib;
   const client = new TelegramClient(
     new StringSession(fs.readFileSync(SESSION_FILE, 'utf8').trim()),
     apiId,
@@ -192,15 +196,20 @@ async function start() {
         `isChannel=${message.isChannel} chat=${message.chatId}`
     );
 
-    // В группе отвечает только по обращению или реплаю на её сообщение.
+    // В группе отвечает по обращению/реплаю, а иногда — с малой вероятностью
+    // просто на обычное сообщение (1 к CHIME_CHANCE), как живой участник беседы.
     let triggered = false;
     let replyTo;
+    let chimed = false;
     if (isGroup) {
       const replyingToMe = await isReplyToMe(message, me, client);
-      triggered = replyingToMe || addressed(rawText, me) || GROUP_REPLY_ALL;
+      const named = addressed(rawText, me);
+      const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
+      triggered = replyingToMe || named || GROUP_REPLY_ALL || chime;
+      chimed = chime && !GROUP_REPLY_ALL;
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
-          `replyToMe=${replyingTo} addressed=${addressed(rawText, me)} -> ${triggered ? 'ANSWER' : 'skip'}`
+          `replyToMe=${replyingToMe} addressed=${named} chime=${chime} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
       if (!triggered) return; // просто болталка в беседе — молчим
       replyTo = message.id;
@@ -240,7 +249,7 @@ async function start() {
       // Помимо автора сообщения передаём чат: в личке он '0', в группе — id
       // беседы. Это даёт каждому человеку в каждом чате отдельную ленту и память.
       const chatKey = isGroup ? String(message.chatId) : '0';
-      const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey });
+      const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey, chimed });
       await deliver(peer, segments, replyTo);
       // Свой ответ тоже кладём в историю группы: иначе «болтовня по истории»
       // не увидит, что она уже говорила, и будет повторяться.
@@ -256,6 +265,16 @@ async function start() {
       console.log(`[${id}] ответ не получен: ${err.message}`);
     }
   }, new NewMessage({}));
+
+  // Служебные события: кого-то добавили или убрали. NewMessage их не ловит
+  // (MessageService — не Message), поэтому берём сырые апдейты.
+  client.addEventHandler(async (update) => {
+    try {
+      await handleServiceUpdate(update, client, me, Api);
+    } catch (err) {
+      console.log(`[service] ошибка обработки: ${err.message}`);
+    }
+  }, new Raw({ types: [Api.UpdateNewMessage, Api.UpdateNewChannelMessage] }));
 
   const tgPeer = (id) => client.getInputEntity(Number(id.slice(3)));
 
@@ -289,6 +308,70 @@ async function start() {
   }, PING_EVERY_MS);
 
   return client;
+}
+
+// Служебное сообщение о входе/выходе участника из группы. На добавление —
+// шутливое приветствие, на исключение — саркастичная реакция. Реагирует только
+// в группах (не в личке) и только на события с людьми (не миграции и прочее).
+async function handleServiceUpdate(update, client, me, Api) {
+  const message = update.message;
+  if (!(message instanceof Api.MessageService)) return;
+  if (message.out) return; // свои служебные пропускаем
+
+  // Только групповые чаты.
+  const peerType = message.peerId?.className || '';
+  if (peerType !== 'PeerChannel' && peerType !== 'PeerChat') return;
+
+  const action = message.action;
+  if (!action) return;
+
+  const chatId = String(message.chatId ?? (message.peerId?.channelId ?? message.peerId?.chatId));
+  const peer = message.peerId;
+  const inputPeer = await message.getInputChat();
+
+  // Узнать имена участников из действия.
+  const nameOf = async (userId) => {
+    try {
+      const u = await client.getEntity(userId);
+      const n = [u?.firstName, u?.lastName].filter(Boolean).join(' ') || u?.username;
+      return n || 'кто-то';
+    } catch {
+      return 'кто-то';
+    }
+  };
+
+  let kind = null;
+  let names = [];
+  if (action.className === 'MessageActionChatAddUser') {
+    kind = 'add';
+    for (const uid of action.users || []) names.push(await nameOf(uid));
+  } else if (action.className === 'MessageActionChatJoinedByLink') {
+    kind = 'add';
+    names.push(await nameOf(action.inviterId));
+  } else if (action.className === 'MessageActionChatDeleteUser') {
+    kind = 'remove';
+    names.push(await nameOf(action.userId));
+  } else {
+    return;
+  }
+  if (!names.length) return;
+
+  const who = names.join(', ');
+  console.log(`[service] ${kind} ${who} в чате ${chatId}`);
+
+  try {
+    const { segments } = await core.reactToMembership({ kind, who, chat: chatId });
+    // Отправляем в группу; реплай на служебное сообщение часто не даёт Telegram,
+    // поэтому шлём обычным сообщением.
+    for (const seg of segments) {
+      await client.sendMessage(inputPeer, { message: seg.text });
+    }
+    if (kind === 'add' || kind === 'remove') {
+      people.appendGroupAssistant({ chat: chatId, text: segments.map((s) => s.text).join(' ') });
+    }
+  } catch (err) {
+    console.log(`[service] не удалось отреагировать: ${err.message}`);
+  }
 }
 
 // Реплай на её собственное сообщение — тоже сигнал, что обращаются к ней.
