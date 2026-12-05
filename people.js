@@ -53,6 +53,25 @@ function saveGlobal(g) {
   return g;
 }
 
+// Режим токсика: набор чатов (ключ «chat» — '0' для лички или id группы), где он
+// включён. Хранится отдельным файлом, чтобы не смешивался с основным состоянием.
+const TOXIC_FILE = path.join(DATA_DIR, 'toxic.json');
+function loadToxic() {
+  const t = readJson(TOXIC_FILE, {});
+  const on = t && typeof t.on === 'object' && t.on ? t.on : {};
+  return { on };
+}
+function isToxic(chat) {
+  return Boolean(loadToxic().on[String(chat)]);
+}
+function setToxic(chat, value) {
+  const t = loadToxic();
+  if (value) t.on[String(chat)] = true;
+  else delete t.on[String(chat)];
+  writeJson(TOXIC_FILE, t);
+  return Boolean(value);
+}
+
 function personFile(id) {
   return path.join(PEOPLE_DIR, `${safeId(id)}.json`);
 }
@@ -274,6 +293,8 @@ module.exports = {
   addMeme,
   guessGender,
   GENDER_RU,
+  isToxic,
+  setToxic,
 };
 
 

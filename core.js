@@ -46,6 +46,20 @@ function readGroupContext() {
 }
 const isSantaChat = (chat) => String(chat) === SANTA_MARIA_CHAT;
 
+// Кэш для произвольных knowledge-файлов (по относительному пути).
+const _textCache = new Map();
+function readText(rel) {
+  if (_textCache.has(rel)) return _textCache.get(rel);
+  let v = '';
+  try {
+    v = require('fs').readFileSync(require('path').join(require('./paths').KNOWLEDGE_DIR, rel), 'utf8').trim();
+  } catch {
+    v = '';
+  }
+  _textCache.set(rel, v);
+  return v;
+}
+
 // Правила сервера (для команды «Рэм закон»). Кэш на процесс.
 let _rulesCache = '';
 function readRules() {
@@ -298,7 +312,7 @@ function scheduleIdleChat(person, now = Date.now()) {
 
 // Сборка промпта для одного хода. Вынесено отдельно, потому что нужно и на ответ,
 // и на реплику по своей инициативе.
-async function compose({ person, global, text, sendTurns, history, memPerson, chat = '0' }) {
+async function compose({ person, global, text, sendTurns, history, memPerson, chat = '0', toxic = false }) {
   // history — реплики именно текущего чата (в группе у каждого чата своя лента).
   // person.history — «основная» лента; на случай, если чат пришёл пустым.
   const thread = (history && history.length ? history : person.history).slice(-HISTORY_TURNS);
@@ -379,8 +393,9 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       // О ком речь и что о нём помнится. Подпись — чтобы не спутать с текущим.
       otherName: other ? other.name : '',
       otherFacts,
-      examples: await memory.rag({ text, kind: 'пример', limit: 8 }),
-      badExamples: await memory.rag({ text, kind: 'стоп', limit: 4 }),
+      // В режиме токсика дружелюбные примеры не берём — они тянут тон в мягкость.
+      examples: toxic ? [] : await memory.rag({ text, kind: 'пример', limit: 8 }),
+      badExamples: toxic ? [] : await memory.rag({ text, kind: 'стоп', limit: 4 }),
       // Контекст сервера — только для Santa Maria. В других группах и в личке
       // его нет, чтобы она не думала, что весь мир — это GTA RP.
       groupContext: santa ? readGroupContext() : '',
@@ -388,6 +403,9 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       santa,
       groupMemory,
       groupTranscript,
+      // Токсик-режим: отдельный характер, отдельная ветка (mem уже изолирован).
+      toxic,
+      toxicContext: toxic ? readText('persona/toxic.md') : '',
     },
     recall: await groupRecall({ thread, text, mem, person, group }),
     sendTurns,
@@ -404,22 +422,33 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
   const global = people.loadGlobal();
   const chatKey = String(chat);
 
-  if (!person.chats[chatKey]) person.chats[chatKey] = [];
-  const thread = person.chats[chatKey];
+  // Режим токсика: отдельная ветка памяти и отдельная лента. Всё, что происходит
+  // в этом режиме, живёт в «токсичной» ветке, чтобы после отключения она «не
+  // помнила» сказанного и обычные отношения вернулись в прежнее русло.
+  const toxic = people.isToxic(chatKey);
+  const threadKey = toxic ? `${chatKey}@toxic` : chatKey;
+
+  if (!person.chats[threadKey]) person.chats[threadKey] = [];
+  const thread = person.chats[threadKey];
   // Память хранится отдельно на каждого человека в каждом чате: в группе «что
   // рассказал один» не должно всплывать в разговоре с другим.
-  const memPerson = chatKey === '0' ? person.id : `${person.id}@${chatKey}`;
+  const memPerson = toxic
+    ? `${person.id}@toxic`
+    : chatKey === '0'
+      ? person.id
+      : `${person.id}@${chatKey}`;
 
   thread.push({ role: 'user', content: text, ts: Date.now() });
-  // Основную ленту (person.history) ведём ТОЛЬКО для лички. Раньше сюда же
-  // дублировались реплики из групп — из-за этого проактивка считала, что человек
-  // «писал ей», и лезла к нему в ЛС. Групповые ленты живут отдельно в chats[key].
-  if (chatKey === '0') {
+  // Основную ленту (person.history) ведём ТОЛЬКО для лички и НЕ в токсик-режиме:
+  // в токсике всё остаётся в изолированной ветке, чтобы потом «не помнить».
+  if (chatKey === '0' && !toxic) {
     person.history.push({ role: 'user', content: text, ts: Date.now() });
   }
-  person.patience = clamp(person.patience + mood.patienceDelta(text, thread), 0, 100);
-  person.lastSeen = Date.now();
-  person.pingsSinceHim = 0;
+  if (!toxic) {
+    person.patience = clamp(person.patience + mood.patienceDelta(text, thread), 0, 100);
+    person.lastSeen = Date.now();
+    person.pingsSinceHim = 0;
+  }
   people.save(person);
 
   const built = await compose({
@@ -429,6 +458,7 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
     history: thread,
     memPerson,
     chat: chatKey,
+    toxic,
     sendTurns: Math.max(8, Math.min(SEND_TURNS, HISTORY_TURNS)),
   });
   person.needBrief = false;

@@ -120,6 +120,16 @@ function detectSummaryCommand(text, me) {
   return /(^|\s)(итог[а-я]*|сводк[а-я]*|статистик[а-я]*|рекап|summary)(\s|$|[.,!?])/i.test(t);
 }
 
+// Команда «Рэм режим токсика» / «Рэм режим токсика анулируй/выключи/стоп».
+// Возвращает 'on' | 'off' | null.
+function detectToxicCommand(text, me) {
+  const t = String(text || '').toLowerCase();
+  if (!addressed(t, me)) return null;
+  if (!/режим\s+токсик|токсик.?режим|toxic\s*mode/.test(t)) return null;
+  if (/анул|выключ|отключ|стоп|выкл|off|верни|обычн/.test(t)) return 'off';
+  return 'on';
+}
+
 // Команда «Рэм рейтинг» — список участников и отношение к каждому.
 function detectRatingCommand(text, me) {
   const t = String(text || '');
@@ -290,6 +300,30 @@ async function start() {
       `[peer]${isPrivate ? ' dm' : ' grp'} type=${peerType || '?'} isGroup=${message.isGroup} ` +
         `isChannel=${message.isChannel} chat=${message.chatId}`
     );
+
+    // Режим токсика: включение/выключение для ТЕКУЩЕГО чата (группа или личка).
+    const chatKey0 = isGroup ? String(message.chatId) : '0';
+    const toxicCmd = detectToxicCommand(rawText, me);
+    if (toxicCmd) {
+      const peer = await message.getInputChat();
+      try {
+        await client.markAsRead(peer);
+      } catch {
+        /* не критично */
+      }
+      if (toxicCmd === 'on') {
+        people.setToxic(chatKey0, true);
+        console.log(`[toxic] ${sender}: режим токсика ВКЛ (chat ${chatKey0})`);
+        await deliver(peer, [{ text: 'режим токсика врублен. ну держись, солнце 😈', delay: 0 }]);
+      } else {
+        people.setToxic(chatKey0, false);
+        console.log(`[toxic] ${sender}: режим токсика ВЫКЛ (chat ${chatKey0})`);
+        // После отключения токсичная ветка памяти не трогается: обычные отношения
+        // возвращаются как были, словно этого не было.
+        await deliver(peer, [{ text: 'всё, вырубила. я снова милая, ничего не помню 🐾', delay: 0 }]);
+      }
+      return;
+    }
 
     // В группе отвечает по обращению/реплаю, а иногда — с малой вероятностью
     // просто на обычное сообщение (1 к CHIME_CHANCE), как живой участник беседы.

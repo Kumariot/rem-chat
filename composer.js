@@ -246,10 +246,37 @@ function build({ history = [], state = {}, recall = '', sendTurns = Infinity } =
     .filter(Boolean)
     .join(' ');
 
-  // [заголовок, текст, режим] — режим: true всегда, RegExp только когда тема
-  // всплыла в разговоре, ничего — если останется место в бюджете.
-  // Порядок = приоритет: первым идёт то, без чего она либо перестаёт быть собой,
-  // либо палится как бот.
+  // РЕЖИМ ТОКСИКА — отдельная, сфокусированная сборка: только стёбная личность,
+  // контекст и история. Никаких милых блоков/примеров, чтобы не смягчало.
+  if (state.toxic) {
+    const sys = [
+      '# КТО ТЫ СЕЙЧАС',
+      state.toxicContext || '',
+      '',
+      '# СЕЙЧАС',
+      head,
+      '',
+      'Отвечай ЖЁСТКО, стёбно, коротко (1-3 фразы). Не будь вежливой, не оправдывайся, ' +
+        'не смягчай. Каждый ответ — колкий удар по его словам/логике/пафосу.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const sent = Number.isFinite(sendTurns)
+      ? sendTurns <= 0
+        ? []
+        : history.slice(-sendTurns)
+      : history;
+    const messages = [{ role: 'system', content: sys }, ...sent.map((m) => ({ role: m.role, content: m.content }))];
+    return {
+      messages,
+      chars: sys.length + sent.reduce((n, m) => n + m.content.length, 0),
+      examples: 0,
+      blocks: ['toxic'],
+      sentTurns: sent.length,
+      sticky: {},
+    };
+  }
+
   const blocks = [
     ['КТО ТЫ', readText('persona/identity.md'), true],
     ['ЗАПРЕЩЕНО', readText('voice/antipatterns.md'), true],
@@ -349,11 +376,11 @@ function build({ history = [], state = {}, recall = '', sendTurns = Infinity } =
     // других группах пусто, чтобы она не путала личную переписку с РП-сервером.
     ['ГДЕ ТЫ СЕЙЧАС СИДИШЬ', state.groupContext || '', true],
     ['РЕАЛЬНЫЙ МИР', readText('meta/reality.md'), true],
-    ['ЧТО ТЫ ЗА ЧЕЛОВЕК', readText('persona/values.md')],
+    ['ЧТО ТЫ ЗА ЧЕЛОВЕК', state.toxic ? '' : readText('persona/values.md')],
     // Конкретные названия. Не по триггеру, а всегда: перечислить в регулярке все
     // тайтлы невозможно, а без блока она отвечает «не смотрела» про то, что по
     // профилю смотрела — и противоречит себе.
-    ['ТВОИ ВКУСЫ', readText('persona/tastes.md'), true],
+    ['ТВОИ ВКУСЫ', state.toxic ? '' : readText('persona/tastes.md'), true],
     ['ТВОЙ ЯЗЫК', renderMap(readJsonFile('voice/lexicon.json'))],
     ['КАК ТЫ ТРОЛЛИШЬ', pairBlock('humor/trolling.jsonl', 5, 'приём', 'пример')],
     // Что она скрывает — всегда при высоком доверии (её жизнь уже часть
