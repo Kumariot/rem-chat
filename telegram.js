@@ -85,10 +85,22 @@ function detectLawCommand(text, me) {
   return situation;
 }
 
+// Похоже ли сообщение на мем/шутку/мемную картинку — повод иногда ответить только
+// реакцией без слов. Смотрим по словам и по наличию картинки/стикера/гиф.
+function isMemeLike({ text = '', media = '' }) {
+  const t = String(text || '').toLowerCase();
+  if (/мем|ржака|ржач|ахах|лол|орну|смешн|ха-ха|кек|пацталом|лмао|lol|рофл|мемасик|шитпост/.test(t)) {
+    return true;
+  }
+  // Картинка/стикер/гиф без подписи — тоже часто мем.
+  if (/\[(стикер|гифка|картинка)[^\]]*\]/.test(String(media || ''))) return true;
+  return false;
+}
+
 // Подбор эмодзи-реакции по смыслу сообщения. Ставим не всегда — примерно в 60%
 // случаев, чтобы это выглядело живо, а не автоматически. Возвращает эмодзи или ''.
-function pickReaction({ text = '', media = '', visionDesc = '' }) {
-  if (Math.random() > 0.6) return '';
+function pickReaction({ text = '', media = '', visionDesc = '', force = false }) {
+  if (!force && Math.random() > 0.6) return '';
   const t = `${text} ${visionDesc}`.toLowerCase();
   if (/мем|ржака|ржач|ахах|лол|орну|смешн|ха-ха|кек|пацталом/.test(t)) return '😂';
   if (/тачк|тачку|тачка|гелик|бмв|красив|огонь|круто|топ|бомба|огонь/.test(t)) return '🔥';
@@ -365,6 +377,21 @@ async function start() {
           await typing(peer, false);
           console.log(`[rating] рейтинг не удался: ${err.message}`);
         }
+        return;
+      }
+
+      // «Тихая реакция на мем»: если это мем/шутка/мемная картинка, с шансом 1 к 10
+      // она вместо текста просто ставит эмодзи и молчит. Только на мем, не на всё.
+      if (isMemeLike({ text: rawText, media }) && Math.random() < 1 / 10) {
+        const peer = await message.getInputChat();
+        const emoji = pickReaction({ text: rawText, media, force: true }) || '😂';
+        console.log(`[meme-react] ${sender}: ставлю ${emoji}, текстом не отвечаю`);
+        try {
+          await client.markAsRead(peer);
+        } catch {
+          /* не критично */
+        }
+        await reactTo(peer, message.id, emoji);
         return;
       }
 
