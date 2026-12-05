@@ -681,8 +681,16 @@ async function dailySummary({ chat, force = false }) {
   dayStart.setHours(0, 0, 0, 0);
   const from = dayStart.getTime();
 
-  // Не чаще раза в сутки (кроме принудительного теста).
-  if (!force && group.lastDailyAt && group.lastDailyAt >= from) return null;
+  // Не чаще раза в сутки (кроме принудительного теста). Отметку храним отдельным
+  // файлом, чтобы параллельные записи истории её не затирали.
+  const markFile = require('path').join(require('./paths').DATA_DIR, 'daily', `${people.safeId(chat)}.json`);
+  let lastDailyAt = 0;
+  try {
+    lastDailyAt = Number(JSON.parse(require('fs').readFileSync(markFile, 'utf8')).at) || 0;
+  } catch {
+    /* ещё не было */
+  }
+  if (!force && lastDailyAt && lastDailyAt >= from) return null;
 
   const today = group.history.filter((m) => (m.ts || 0) >= from);
   if (today.length < 8) {
@@ -753,8 +761,12 @@ async function dailySummary({ chat, force = false }) {
     return null;
   }
 
-  group.lastDailyAt = now;
-  people.saveGroup(group);
+  try {
+    require('fs').mkdirSync(require('path').dirname(markFile), { recursive: true });
+    require('fs').writeFileSync(markFile, JSON.stringify({ at: now }), 'utf8');
+  } catch {
+    /* не критично */
+  }
   // Всё в ОДНОМ сообщении: не дробим на сегменты, сохраняем переносы строк, чтобы
   // это выглядело цельной сводкой, а не чередой коротких реплик.
   return { segments: [{ text: clean.trim(), delay: 0 }], chat };
