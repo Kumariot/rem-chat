@@ -513,11 +513,16 @@ async function start() {
     if (h !== DAILY_HOUR) return;
     for (const chat of knownGroups()) {
       try {
+        console.log(`[daily] ${chat}: собираю сводку`);
         const out = await core.dailySummary({ chat });
-        if (!out) continue;
+        if (!out) {
+          console.log(`[daily] ${chat}: пусто (мало сообщений или уже постили)`);
+          continue;
+        }
+        console.log(`[daily] ${chat}: собрано ${out.segments.length} сегм., отправляю`);
         const peer = await client.getInputEntity(Number(chat));
-        console.log(`[группа ${chat}] отправила вечернюю сводку`);
         await deliver(peer, out.segments);
+        console.log(`[daily] ${chat}: отправлено`);
       } catch (err) {
         console.log(`[daily ${chat}] не получилось: ${err.message}`);
       }
