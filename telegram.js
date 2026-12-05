@@ -223,6 +223,9 @@ async function start() {
     let chimed = false;
     // Куда в итоге пойдёт текст: описание картинки, распознанной через vision.
     let visionDesc = '';
+    // На что человек ответил реплаем: текст оригинала и кто его написал.
+    let repliedText = '';
+    let repliedName = '';
     if (isGroup) {
       const replyingToMe = await isReplyToMe(message, me, client);
       const named = addressed(rawText, me);
@@ -240,23 +243,35 @@ async function start() {
       //    (её прямо просят посмотреть), даже на текстовом реплае.
       const selfImage = isImageMsg(message);
       const targetImage = selfImage ? message : null;
-      // Если само сообщение не картинка, но это реплай — ищем картинку в оригинале
-      // только когда её позвали (иначе незачем дёргать платный API).
-      const wantReplyImage = !targetImage && Boolean(message.replyTo) && !named && !replyingToMe
-        ? false
-        : !targetImage && Boolean(message.replyTo);
-      const repliedImage = wantReplyImage ? await resolveRepliedImage(message, isImageMsg) : null;
+      const called = named || replyingToMe || GROUP_REPLY_ALL;
+
+      // Если это реплай на чужое сообщение — вытаскиваем оригинал, чтобы понимать,
+      // НА ЧТО человек отвечает. Это нужно всегда, когда её позвали: иначе она не
+      // видит контекст реплая. Если оригинал — картинка, ещё и распознаём её.
+      let repliedOriginal = null;
+      if (message.replyTo && !targetImage) {
+        repliedOriginal = await resolveReplyTarget(message, isImageMsg);
+      }
 
       if (targetImage) {
         const luck = Math.random() < 1 / VISION_1IN;
         console.log(`[vision] self image, roll=${luck ? 'hit' : 'miss'}`);
         if (luck) visionDesc = await describeMediaImage(client, targetImage, vision);
-      } else if (repliedImage && (named || replyingToMe || GROUP_REPLY_ALL)) {
-        // На картинку ответили и позвали — распознаём оригинал без кубика.
-        console.log('[vision] replied image + addressed, recognizing');
-        visionDesc = await describeMediaImage(client, repliedImage.message, vision);
+      } else if (repliedOriginal) {
+        const orig = repliedOriginal.message;
+        // Текст оригинала — чтобы знать, на что ответили.
+        if (repliedOriginal.isImage) {
+          if (called) {
+            console.log('[vision] replied image + addressed, recognizing');
+            visionDesc = await describeMediaImage(client, orig, vision);
+            repliedText = orig.message ? cleanText(String(orig.message)) : '';
+          }
+        } else {
+          repliedText = cleanText(String(orig.message || '')).slice(0, 400);
+        }
+        repliedName = repliedOriginal.name || '';
       } else if (message.replyTo) {
-        console.log(`[vision] reply but no image/call (named=${named} replyToMe=${replyingToMe})`);
+        console.log(`[vision] reply but no original (named=${named} replyToMe=${replyingToMe})`);
       }
 
       const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
@@ -265,7 +280,7 @@ async function start() {
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
           `replyToMe=${replyingToMe} addressed=${named} chime=${chime} ` +
-          `selfImg=${selfImage} repliedImg=${Boolean(repliedImage)} ` +
+          `selfImg=${selfImage} replied=${repliedOriginal ? 'да' : '-'} ` +
           `vision=${visionDesc ? 'да' : '-'} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
       if (!triggered) return; // просто болталка в беседе — молчим
@@ -279,7 +294,11 @@ async function start() {
     // иначе обычный маркер медиа/подпись. При реплае на картинку добавь пометку, что
     // речь именно про ту картинку, на которую ответили.
     const mediaLabel = visionDesc ? `[картинка: ${visionDesc}]` : media;
-    const text = [caption, mediaLabel].filter(Boolean).join(' ').trim();
+    // Контекст реплая: на что человек ответил (текст оригинала, кто автор).
+    const replyCtx = repliedText
+      ? `[в ответ на${repliedName ? ` (${repliedName})` : ''}: ${repliedText.slice(0, 300)}]`
+      : '';
+    const text = [replyCtx, caption, mediaLabel].filter(Boolean).join(' ').trim();
     if (!text) return;
 
     const author = await message.getSender();
@@ -436,22 +455,33 @@ async function handleServiceUpdate(update, client, me, Api) {
   }
 }
 
-// Если сообщение — реплай на картинку, вернуть { message } оригинала (чтобы
-// распознать именно её). isImage — предикат «это картинка». null, если не реплай
-// или оригинал не картинка.
-async function resolveRepliedImage(message, isImage) {
+// Оригинал, на который человек ответил реплаем. Возвращает { message, isImage,
+// name } или null. Нужно, чтобы она видела, ЧТО было в сообщении-цели: текст,
+// картинку, кто автор. isImage — предикат «это картинка».
+async function resolveReplyTarget(message, isImage) {
   if (!message.replyTo) return null;
+  const nameOf = async (m) => {
+    try {
+      const s = await m.getSender?.();
+      return [s?.firstName, s?.lastName].filter(Boolean).join(' ') || s?.username || '';
+    } catch {
+      return '';
+    }
+  };
+  const build = async (orig) =>
+    orig ? { message: orig, isImage: isImage(orig), name: await nameOf(orig) } : null;
+
   // 1) Встроенный способ — умеет и группы/каналы (InputMessageReplyTo).
   try {
     const orig = await message.getReplyMessage();
     console.log(
-      `[vision] getReplyMessage => ${orig ? orig.className : 'none'} ` +
+      `[reply] getReplyMessage => ${orig ? orig.className : 'none'} ` +
         `photo=${Boolean(orig?.photo)} media=${orig?.media?.className || '-'} ` +
-        `doc=${orig?.document?.mimeType || '-'}`
+        `text=${JSON.stringify(String(orig?.message || '').slice(0, 30))}`
     );
-    if (orig && isImage(orig)) return { message: orig };
+    if (orig) return build(orig);
   } catch (err) {
-    console.log(`[vision] getReplyMessage err: ${err.message}`);
+    console.log(`[reply] getReplyMessage err: ${err.message}`);
   }
   // 2) Запасной путь — достать по id среди последних сообщений чата.
   const replyId = Number(message.replyTo.replyToMsgId);
@@ -460,9 +490,9 @@ async function resolveRepliedImage(message, isImage) {
       const peer = await message.getInputChat();
       const list = await client_getMessagesByPeer(message, peer);
       const orig = list.find((m) => Number(m.id) === replyId);
-      if (orig && isImage(orig)) return { message: orig };
+      if (orig) return build(orig);
     } catch (err) {
-      console.log(`[vision] by-id err: ${err.message}`);
+      console.log(`[reply] by-id err: ${err.message}`);
     }
   }
   return null;
