@@ -46,6 +46,40 @@ function readGroupContext() {
 }
 const isSantaChat = (chat) => String(chat) === SANTA_MARIA_CHAT;
 
+// Сводка того, что она знает о людях этой группы и о её внутренних шутках. Если в
+// реплике прозвучало имя/ник участника — он идёт первым и подробнее; остальные —
+// список «кто есть кто». Мемы — самые повторяемые.
+function buildGroupMemory(chat, text = '') {
+  try {
+    const g = people.loadGroup(chat);
+    const low = ` ${String(text).toLowerCase()} `;
+    const mentioned = [];
+    const rest = [];
+    for (const [key, prof] of Object.entries(g.profiles || {})) {
+      const facts = (prof.facts || []).map((f) => f.text);
+      if (!facts.length) continue;
+      const nameLc = String(prof.name || '').toLowerCase();
+      const hit = nameLc && low.includes(nameLc);
+      const entry = { name: prof.name || key, facts };
+      (hit ? mentioned : rest).push(entry);
+    }
+    const lines = [];
+    for (const e of mentioned.slice(0, 3)) lines.push(`про ${e.name}: ${e.facts.join('; ')}`);
+    for (const e of rest.slice(0, 6)) lines.push(`про ${e.name}: ${e.facts.join('; ')}`);
+    const memes = (g.memes || [])
+      .slice()
+      .sort((a, b) => (b.hits || 1) - (a.hits || 1))
+      .slice(0, 6)
+      .map((m) => m.text);
+    const out = [];
+    if (lines.length) out.push(['Кого ты тут знаешь:', ...lines].join('\n'));
+    if (memes.length) out.push(['Ваши внутренние шутки/обращения:', ...memes.map((m) => `- ${m}`)].join('\n'));
+    return out.join('\n\n');
+  } catch {
+    return '';
+  }
+}
+
 const clamp = people.clamp;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -197,6 +231,9 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
   const other = text ? memory.findPersonByName({ text, exclude: mem }) : null;
   const otherFacts = other ? await memory.personFacts({ key: other.key, text, limit: 6 }) : '';
 
+  // Что она уже знает про участников этой группы и про её внутренние шутки.
+  const groupMemory = group ? buildGroupMemory(chat, text) : '';
+
   return composer.build({
     history: thread,
     state: {
@@ -220,6 +257,7 @@ async function compose({ person, global, text, sendTurns, history, memPerson, ch
       groupContext: santa ? readGroupContext() : '',
       group,
       santa,
+      groupMemory,
     },
     recall: await memory.get({ history: thread, text, person: mem }),
     sendTurns,
@@ -287,7 +325,12 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
     })
   );
 
-  const parsed = mood.parseState(raw.trim());
+  // В группе вынимаем её служебные теги (реакция, ник, «про кого», мем) — до
+  // разбора состояния, чтобы они не попали в текст ответа.
+  const groupTags = chatKey !== '0' ? parseGroupTags(raw) : null;
+  const rawClean = groupTags ? groupTags.clean : raw;
+
+  const parsed = mood.parseState(rawClean.trim());
   const cosmetic = filter.stripCosmetic(parsed.clean);
   let text_ = cosmetic.text;
   let dMood = parsed.dMood;
@@ -295,6 +338,25 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
   let facts = parsed.facts;
   const problems = [...cosmetic.hits];
   let regenerated = false;
+
+  // Сохраняем найденное про участников и мемы в профиль группы.
+  if (groupTags) {
+    for (const n of groupTags.nicks) {
+      people.memberProfile({ chat: chatKey, senderId: id, name, fact: `ник: ${n.nick}` });
+    }
+    for (const a of groupTags.about) {
+      // «про X» — если X совпадает с текущим автором, пишем в его профиль; иначе
+      // сохраняем как заметку о другом участнике по имени.
+      const same = a.who.toLowerCase() === String(name || '').toLowerCase();
+      people.memberProfile({
+        chat: chatKey,
+        senderId: same ? id : a.who,
+        name: a.who,
+        fact: a.fact,
+      });
+    }
+    for (const meme of groupTags.memes) people.addMeme({ chat: chatKey, text: meme });
+  }
 
   // Смысловой срыв вычистить нельзя — испорчен сам ответ. Один шанс переписать.
   const semantic = filter.findSemantic(text_);
@@ -379,6 +441,7 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
       reported: parsed.reported,
       facts: collected.map((f) => `${f.kind}: ${f.text}`),
       state: { mood: global.mood, trust: person.trust, patience: person.patience },
+      reaction: groupTags ? groupTags.reaction : '',
       queue: queueLength(),
     },
   };
@@ -389,6 +452,33 @@ async function reply({ id, name = '', text, chat = '0', chimed = false, onEvent 
 function observeGroup({ chat, senderId = '', name = '', text = '' }) {
   if (!chat || !text) return;
   people.appendGroup({ chat, text, name });
+}
+
+// Служебные теги, которые модель может ставить в ответе в группе:
+//   [[реакция: 🔥]]        — какую эмодзи-реакцию поставить на сообщение
+//   [[ник: <имя> = <ник>]] — РП-ник/погоняло участника
+//   [[про <имя>: <факт>]]  — что запомнить об участнике (занятие, ссора и т.п.)
+//   [[мем: <текст>]]       — внутренняя шутка/повторяющийся мем компании
+// Возвращает найденное + текст без этих тегов.
+function parseGroupTags(raw) {
+  const out = { reaction: '', nicks: [], about: [], memes: [], clean: String(raw || '') };
+  const R = /\[\[\s*реакци[яи]\s*:\s*([^\]\s]{1,8})\s*\]\]/gi;
+  const NK = /\[\[\s*ник\s*:\s*([^=\]]{1,40})\s*=\s*([^\]]{1,40})\]\]/gi;
+  const AB = /\[\[\s*про\s+([^\]:]{1,40})\s*:\s*([^\]]{2,240})\]\]/gi;
+  const MM = /\[\[\s*мем\s*:\s*([^\]]{4,200})\]\]/gi;
+  let m;
+  while ((m = R.exec(out.clean))) out.reaction = m[1].trim();
+  while ((m = NK.exec(out.clean))) out.nicks.push({ who: m[1].trim(), nick: m[2].trim() });
+  while ((m = AB.exec(out.clean))) out.about.push({ who: m[1].trim(), fact: m[2].trim() });
+  while ((m = MM.exec(out.clean))) out.memes.push(m[1].trim());
+  out.clean = out.clean
+    .replace(R, '')
+    .replace(NK, '')
+    .replace(AB, '')
+    .replace(MM, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return out;
 }
 
 // Реакция на вход/выход участника в группе. На добавление — шутливое приветствие,

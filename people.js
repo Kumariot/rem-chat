@@ -72,6 +72,10 @@ function loadGroup(chatId) {
     history: Array.isArray(g.history) ? g.history : [],
     lastActive: num(g.lastActive, 0),
     nextIdleChat: num(g.nextIdleChat, 0),
+    // Профили участников: { "<senderId>": { name, facts: [{text, ts}] } }.
+    profiles: g.profiles && typeof g.profiles === 'object' ? g.profiles : {},
+    // Внутренние шутки/мемы компании: [{ text, hits, ts }].
+    memes: Array.isArray(g.memes) ? g.memes : [],
   };
 }
 
@@ -99,6 +103,45 @@ function appendGroupAssistant({ chat, text, ts = Date.now(), limit = 120 }) {
   group.history.push({ role: 'assistant', name: '', content: clean, ts });
   if (group.history.length > limit) group.history = group.history.slice(-limit);
   return saveGroup(group);
+}
+
+// Профиль участника группы: кто он, чем занимается, ник в РП, с кем в ссоре.
+// Хранится отдельно от памяти лички: в группе у неё своё знание о людях.
+function memberProfile({ chat, senderId, name = '', fact }) {
+  const group = loadGroup(chat);
+  const key = String(senderId || name || '').trim();
+  if (!key) return null;
+  if (!group.profiles[key]) group.profiles[key] = { name: name || key, facts: [] };
+  const prof = group.profiles[key];
+  if (name) prof.name = name;
+  const clean = String(fact || '').trim().replace(/\s+/g, ' ').slice(0, 240);
+  if (clean) {
+    // Такой же факт не дублируем, но освежаем дату.
+    const same = prof.facts.find((f) => f.text.toLowerCase() === clean.toLowerCase());
+    if (same) same.ts = Date.now();
+    else prof.facts.push({ text: clean, ts: Date.now() });
+    // Держим не больше 25 фактов на человека — самое свежее оставляем.
+    if (prof.facts.length > 25) prof.facts = prof.facts.slice(-25);
+  }
+  saveGroup(group);
+  return prof;
+}
+
+// Внутренние шутки компании: один и тот же мем копится счётчиком, свежие сверху.
+function addMeme({ chat, text }) {
+  const group = loadGroup(chat);
+  const clean = String(text || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (clean.length < 4) return null;
+  const same = group.memes.find((m) => m.text.toLowerCase() === clean.toLowerCase());
+  if (same) {
+    same.hits = (same.hits || 1) + 1;
+    same.ts = Date.now();
+  } else {
+    group.memes.push({ text: clean, hits: 1, ts: Date.now() });
+    if (group.memes.length > 40) group.memes = group.memes.slice(-40);
+  }
+  saveGroup(group);
+  return clean;
 }
 
 function loadPerson(id, name = '') {
@@ -193,6 +236,8 @@ module.exports = {
   saveGroup,
   appendGroup,
   appendGroupAssistant,
+  memberProfile,
+  addMeme,
 };
 
 

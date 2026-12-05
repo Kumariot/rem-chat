@@ -160,6 +160,23 @@ async function start() {
     }
   };
 
+  // Поставить эмодзи-реакцию на сообщение. Тихий инструмент: если Telegram не
+  // принял (старый аккаунт, нет прав) — просто пропускаем, текст всё равно ушёл.
+  const reactTo = async (peer, msgId, emoji) => {
+    if (!emoji) return;
+    try {
+      await client.invoke(
+        new Api.messages.SendReaction({
+          peer,
+          msgId,
+          reaction: [new Api.ReactionEmoji({ emoticon: emoji })],
+        })
+      );
+    } catch (err) {
+      console.log(`реакция не встала: ${err.message}`);
+    }
+  };
+
   // Отправляет ответ. В группе — ответом (реплаем) на исходное сообщение, если оно
   // есть; в личке — обычной серией сообщений.
   async function deliver(peer, segments, replyTo) {
@@ -250,6 +267,9 @@ async function start() {
       // беседы. Это даёт каждому человеку в каждом чате отдельную ленту и память.
       const chatKey = isGroup ? String(message.chatId) : '0';
       const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey, chimed });
+      // Сначала реакция (если модель её выбрала) — она на исходном сообщении, а
+      // потом текст ответа.
+      if (isGroup && meta.reaction) await reactTo(peer, message.id, meta.reaction);
       await deliver(peer, segments, replyTo);
       // Свой ответ тоже кладём в историю группы: иначе «болтовня по истории»
       // не увидит, что она уже говорила, и будет повторяться.
