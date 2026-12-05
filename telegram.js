@@ -85,6 +85,13 @@ function detectLawCommand(text, me) {
   return situation;
 }
 
+// Команда «Рэм итоги» / «Рэм сводка» — ручной запуск сводки за день.
+function detectSummaryCommand(text, me) {
+  const t = String(text || '');
+  if (!addressed(t, me)) return false;
+  return /(^|\s)(итог[а-я]*|сводк[а-я]*|статистик[а-я]*|рекап|summary)(\s|$|[.,!?])/i.test(t);
+}
+
 // Упоминания вырезаем из текста: она и так понимает, что говорят с ней.
 function cleanText(text) {
   return text
@@ -292,6 +299,27 @@ async function start() {
         } catch (err) {
           await typing(peer, false);
           console.log(`[law] разбор не удался: ${err.message}`);
+        }
+        return;
+      }
+
+      // Команда «Рэм итоги» / «Рэм сводка» — собрать вечернюю сводку сейчас.
+      if (detectSummaryCommand(rawText, me)) {
+        const peer = await message.getInputChat();
+        console.log(`[daily] ${sender}: ручной запрос сводки`);
+        try {
+          await client.markAsRead(peer);
+        } catch {
+          /* не критично */
+        }
+        try {
+          await typing(peer, true);
+          const out = await core.dailySummary({ chat: chatId, force: true });
+          if (out) await deliver(peer, out.segments, message.id);
+          else await deliver(peer, [{ text: 'за день маловато движа для сводки, давайте пообщаемся', delay: 0 }]);
+        } catch (err) {
+          await typing(peer, false);
+          console.log(`[daily] сводка не удалась: ${err.message}`);
         }
         return;
       }
