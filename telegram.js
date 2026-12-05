@@ -227,22 +227,25 @@ async function start() {
       const replyingToMe = await isReplyToMe(message, me, client);
       const named = addressed(rawText, me);
 
-      // Распознавание картинок — только в группе и только на фото/стикер/гиф-
-      // image. Шанс 1 к VISION_1IN. Скачиваем и описываем через DeepSeek Vision.
-      const isImage = Boolean(message.photo) || Boolean(message.sticker) ||
-        (message.document && /^image\//.test(message.document.mimeType || '')) || Boolean(message.gif);
-      if (isImage && Math.random() < 1 / VISION_1IN) {
-        try {
-          const buf = await client.downloadMedia(message, {});
-          if (buf && buf.length) {
-            const mime =
-              message.document?.mimeType ||
-              (message.sticker ? 'image/webp' : 'image/jpeg');
-            visionDesc = await vision.describeImage(buf, mime.replace('webp', 'png'));
-          }
-        } catch (err) {
-          console.log(`[vision] не смогла скачать/распознать: ${err.message}`);
-        }
+      // Есть ли картинка в самом сообщении.
+      const isImageMsg = (m) =>
+        Boolean(m) &&
+        (Boolean(m.photo) ||
+          Boolean(m.sticker) ||
+          Boolean(m.gif) ||
+          (m.document && /^image\//.test(m.document.mimeType || '')));
+
+      // 1) Само сообщение — картинка: распознаём с шансом 1 к VISION_1IN.
+      // 2) ИЛИ на картинку ответили И позвали «Рэм» — тогда распознаём всегда
+      //    (её прямо просят посмотреть), даже на текстовом реплае.
+      const targetImage = isImageMsg(message) ? message : null;
+      const repliedImage = !targetImage ? await resolveRepliedImage(message, isImageMsg) : null;
+
+      if (targetImage && Math.random() < 1 / VISION_1IN) {
+        visionDesc = await describeMediaImage(client, targetImage, vision);
+      } else if (repliedImage && (named || replyingToMe || GROUP_REPLY_ALL)) {
+        // На картинку ответили и позвали — распознаём оригинал без кубика.
+        visionDesc = await describeMediaImage(client, repliedImage.message, vision);
       }
 
       const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
@@ -261,7 +264,8 @@ async function start() {
 
     const caption = cleanText(rawText);
     // Если распознали картинку — в реплику идёт её описание (она реально «увидела»),
-    // иначе обычный маркер медиа/подпись.
+    // иначе обычный маркер медиа/подпись. При реплае на картинку добавь пометку, что
+    // речь именно про ту картинку, на которую ответили.
     const mediaLabel = visionDesc ? `[картинка: ${visionDesc}]` : media;
     const text = [caption, mediaLabel].filter(Boolean).join(' ').trim();
     if (!text) return;
@@ -417,6 +421,36 @@ async function handleServiceUpdate(update, client, me, Api) {
     }
   } catch (err) {
     console.log(`[service] не удалось отреагировать: ${err.message}`);
+  }
+}
+
+// Если сообщение — реплай на картинку, вернуть { message } оригинала (чтобы
+// распознать именно её). isImage — предикат «это картинка». null, если не реплай
+// или оригинал не картинка.
+async function resolveRepliedImage(message, isImage) {
+  if (!message.replyTo) return null;
+  try {
+    const orig = await message.getReplyMessage();
+    if (orig && isImage(orig)) return { message: orig };
+  } catch {
+    /* не смогли достать оригинал — не страшно */
+  }
+  return null;
+}
+
+// Скачать картинку из сообщения и описать через DeepSeek Vision. Возвращает
+// строку-описание или ''. Ошибки глушим — просто не будет комментария.
+async function describeMediaImage(client, msg, visionMod) {
+  try {
+    const buf = await client.downloadMedia(msg, {});
+    if (!buf || !buf.length) return '';
+    const mime =
+      msg.document?.mimeType || (msg.sticker ? 'image/png' : 'image/jpeg');
+    // Vision лучше жуёт png/jpeg; webp/gif перекодировать не умеем — отдаём как есть.
+    return await visionMod.describeImage(buf, mime);
+  } catch (err) {
+    console.log(`[vision] не смогла скачать/распознать: ${err.message}`);
+    return '';
   }
 }
 
