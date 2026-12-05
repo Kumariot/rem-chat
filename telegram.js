@@ -85,6 +85,22 @@ function detectLawCommand(text, me) {
   return situation;
 }
 
+// Подбор эмодзи-реакции по смыслу сообщения. Ставим не всегда — примерно в 60%
+// случаев, чтобы это выглядело живо, а не автоматически. Возвращает эмодзи или ''.
+function pickReaction({ text = '', media = '', visionDesc = '' }) {
+  if (Math.random() > 0.6) return '';
+  const t = `${text} ${visionDesc}`.toLowerCase();
+  if (/мем|ржака|ржач|ахах|лол|орну|смешн|ха-ха|кек|пацталом/.test(t)) return '😂';
+  if (/тачк|тачку|тачка|гелик|бмв|красив|огонь|круто|топ|бомба|огонь/.test(t)) return '🔥';
+  if (/люблю|мило|мило|сладк|обним|скучаю|зая|котик|кошка/.test(t)) return '🖤';
+  if (/туп|дур|иди\s|чмо|суч|даун|лох|бесишь|надоел/.test(t)) return '😏';
+  if (/груст|плохо|устал|болит|обид|плачу|жаль|умер|помер/.test(t)) return '🥲';
+  if (/кот|кошк|мяу|лапк|хвост|мур/.test(t)) return '🐾';
+  if (media || visionDesc) return '👀';
+  if (/\?\s*$/.test(text)) return '🤔';
+  return '';
+}
+
 // Команда «Рэм итоги» / «Рэм сводка» — ручной запуск сводки за день.
 function detectSummaryCommand(text, me) {
   const t = String(text || '');
@@ -229,14 +245,15 @@ async function start() {
   // Отправляет ответ. В группе — ответом (реплаем) на исходное сообщение, если оно
   // есть; в личке — обычной серией сообщений.
   async function deliver(peer, segments, replyTo) {
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
+    const parts = (segments || []).filter((s) => s && s.text && s.text.trim());
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
       await typing(peer, true);
       await sleep(seg.delay);
       const opts = replyTo && i === 0 ? { replyTo } : undefined;
       await client.sendMessage(peer, { message: seg.text, ...(opts || {}) });
     }
-    await typing(peer, false);
+    if (parts.length) await typing(peer, false);
   }
 
   client.addEventHandler(async (event) => {
@@ -455,9 +472,13 @@ async function start() {
       // беседы. Это даёт каждому человеку в каждом чате отдельную ленту и память.
       const chatKey = isGroup ? String(message.chatId) : '0';
       const { segments, meta } = await core.reply({ id: baseId, name, text, chat: chatKey, chimed });
-      // Сначала реакция (если модель её выбрала) — она на исходном сообщении, а
-      // потом текст ответа.
-      if (isGroup && meta.reaction) await reactTo(peer, message.id, meta.reaction);
+      // Сначала реакция на исходное сообщение, потом текст. Модель ставит тег редко,
+      // поэтому реакцию подбираем и сами по смыслу (и иногда случайно) — так они
+      // реально появляются. Модельную реакцию уважаем, если она есть.
+      if (isGroup) {
+        const emoji = meta.reaction || pickReaction({ text: rawText, media, visionDesc });
+        if (emoji) await reactTo(peer, message.id, emoji);
+      }
       await deliver(peer, segments, replyTo);
       // Свой ответ тоже кладём в историю группы: иначе «болтовня по истории»
       // не увидит, что она уже говорила, и будет повторяться.
