@@ -1,4 +1,4 @@
-// telegram.js — Telegram-клиент (MTProto, от имени живого аккаунта).
+﻿// telegram.js — Telegram-клиент (MTProto, от имени живого аккаунта).
 //
 // Как это устроено: она ведёт себя как человек, а не как бот. В личке отвечает
 // каждому, кто ей написал. В группах — только когда её позвали: по имени «Рэм»
@@ -150,6 +150,17 @@ async function start() {
   console.log(`Telegram: подключён аккаунт @${me.username || me.firstName} (${me.id}).`);
   console.log(`Telegram: в группах отзывается на имена: ${TRIGGER_NAMES.join(', ')}.`);
 
+  // «Ждём продолжения»: если человека вызвали и она ему ответила, то его следующее
+  // сообщение в том же чате в течение FOLLOWUP_MS она тоже подхватит — даже без
+  // «Рэм» в тексте и без реплая. Ключ — «chat|senderId».
+  const followUp = new Map(); // key -> until (ms)
+  const FOLLOWUP_MS = Number(process.env.REM_TG_FOLLOWUP_MS) || 5000;
+  const markFollowUp = (chat, sender) => followUp.set(`${chat}|${sender}`, Date.now() + FOLLOWUP_MS);
+  const hasFollowUp = (chat, sender, now = Date.now()) => {
+    const until = followUp.get(`${chat}|${sender}`);
+    return Boolean(until) && now < until;
+  };
+
   const typing = async (peer, on) => {
     try {
       await client.invoke(
@@ -226,9 +237,19 @@ async function start() {
     // На что человек ответил реплаем: текст оригинала и кто его написал.
     let repliedText = '';
     let repliedName = '';
+    // Хвост разговора: её только что вызвали и ответили — он продолжает в 5 сек?
+    let followSubmitted = false;
+    // Её позвали (по имени/реплаю) — после ответа откроем 5-сек окно продолжения.
+    let pendingCall = false;
     if (isGroup) {
+      const chatId = String(message.chatId);
+      const continueTalk = hasFollowUp(chatId, `tg-${sender}`);
       const replyingToMe = await isReplyToMe(message, me, client);
       const named = addressed(rawText, me);
+      followSubmitted = continueTalk && !named && !replyingToMe;
+      if (followSubmitted) console.log(`[followup] ${sender}: продолжение после ответа`);
+      // После этого хода «окно продолжения» больше не нужно.
+      if (continueTalk) followUp.delete(`${chatId}|${`tg-${sender}`}`);
 
       // Есть ли картинка в самом сообщении.
       const isImageMsg = (m) =>
@@ -275,11 +296,14 @@ async function start() {
       }
 
       const chime = !replyingToMe && !named && Math.random() < 1 / CHIME_CHANCE;
-      triggered = replyingToMe || named || GROUP_REPLY_ALL || chime || Boolean(visionDesc);
+      triggered =
+        replyingToMe || named || GROUP_REPLY_ALL || chime || Boolean(visionDesc) || followSubmitted;
       chimed = (chime || Boolean(visionDesc)) && !GROUP_REPLY_ALL;
+      // Запомним, что её вызвали: если он допишет в 5 сек — подхватим.
+      if (replyingToMe || named) pendingCall = true;
       console.log(
         `[group ${message.chatId}] ${sender}: reply=${Boolean(message.replyTo)} ` +
-          `replyToMe=${replyingToMe} addressed=${named} chime=${chime} ` +
+          `replyToMe=${replyingToMe} addressed=${named} follow=${followSubmitted} chime=${chime} ` +
           `selfImg=${selfImage} replied=${repliedOriginal ? 'да' : '-'} ` +
           `vision=${visionDesc ? 'да' : '-'} -> ${triggered ? 'ANSWER' : 'skip'}`
       );
@@ -340,6 +364,9 @@ async function start() {
       if (isGroup && segments.length) {
         people.appendGroupAssistant({ chat: chatKey, text: segments.map((s) => s.text).join(' ') });
       }
+      // Если её позвали и она ответила — открываем 5-секундное окно: допишет
+      // в течение него — подхватим без «Рэм» и без реплая.
+      if (isGroup && pendingCall) markFollowUp(chatKey, baseId);
       console.log(
         `[${id}] ответила ${segments.length} сообщ., промпт ${meta.promptChars}` +
           (meta.facts.length ? `, запомнила: ${meta.facts.join('; ')}` : '')
@@ -574,3 +601,4 @@ async function isReplyToMe(message, me, client) {
 }
 
 module.exports = { start };
+
