@@ -495,7 +495,9 @@ async function start() {
   // Вечерняя сводка: раз в минуту проверяем — если уже 23:00 и для группы ещё не
   // постили сегодня, собираем статистику дня и отправляем. День отслеживается по
   // lastDailyAt на диске, так что дублей не будет даже после рестарта.
-  const DAILY_HOUR = Number(process.env.REM_DAILY_HOUR) || 23;
+  // Час вечерней сводки — по ЧАСОВОМУ ПОЯСУ сервера (на Railway это UTC).
+  // По умолчанию 18 (это 23:00 по МСК/UTC+5). Настраивается REM_DAILY_HOUR.
+  const DAILY_HOUR = process.env.REM_DAILY_HOUR !== undefined ? Number(process.env.REM_DAILY_HOUR) : 18;
   // Все группы, о которых мы знаем (папка data/groups).
   const knownGroups = () => {
     try {
@@ -508,21 +510,14 @@ async function start() {
     }
   };
   setInterval(async () => {
-    const h = new Date().getHours();
-    console.log(`[daily-tick] hour=${h} target=${DAILY_HOUR} groups=${knownGroups().length}`);
-    if (h !== DAILY_HOUR) return;
+    if (new Date().getHours() !== DAILY_HOUR) return;
     for (const chat of knownGroups()) {
       try {
-        console.log(`[daily] ${chat}: собираю сводку`);
         const out = await core.dailySummary({ chat });
-        if (!out) {
-          console.log(`[daily] ${chat}: пусто (мало сообщений или уже постили)`);
-          continue;
-        }
-        console.log(`[daily] ${chat}: собрано ${out.segments.length} сегм., отправляю`);
+        if (!out) continue;
         const peer = await client.getInputEntity(Number(chat));
         await deliver(peer, out.segments);
-        console.log(`[daily] ${chat}: отправлено`);
+        console.log(`[группа ${chat}] отправила вечернюю сводку`);
       } catch (err) {
         console.log(`[daily ${chat}] не получилось: ${err.message}`);
       }
