@@ -53,6 +53,33 @@ function saveGlobal(g) {
   return g;
 }
 
+// Алиасы: username (латиницей в TG) → как звать по-человечески. Хранится в
+// data/aliases.json; если файла нет — используем встроенные. Сопоставление по
+// username, а если его нет — по отображаемому имени.
+const ALIASES_FILE = path.join(DATA_DIR, 'aliases.json');
+const DEFAULT_ALIASES = {
+  wrath02: 'Андрей',
+  nova_byte_ilya: 'Илья',
+  namekakdela: 'Лёха',
+  smaill22: 'Саня',
+  maxsrc: 'Максим',
+  mmmmmmh17: 'Муха',
+};
+function loadAliases() {
+  const a = readJson(ALIASES_FILE, null);
+  return a && typeof a === 'object' ? a : {};
+}
+function saveAliases(a) {
+  writeJson(ALIASES_FILE, a);
+  return a;
+}
+function aliasFor(username) {
+  const u = String(username || '').trim().toLowerCase();
+  if (!u) return '';
+  const custom = loadAliases();
+  return custom[u] || DEFAULT_ALIASES[u] || '';
+}
+
 // Режим токсика: набор чатов (ключ «chat» — '0' для лички или id группы), где он
 // включён. Хранится отдельным файлом, чтобы не смешивался с основным состоянием.
 const TOXIC_FILE = path.join(DATA_DIR, 'toxic.json');
@@ -295,6 +322,9 @@ module.exports = {
   GENDER_RU,
   isToxic,
   setToxic,
+  aliasFor,
+  loadAliases,
+  saveAliases,
 };
 
 

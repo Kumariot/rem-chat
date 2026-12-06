@@ -516,7 +516,10 @@ async function start() {
     const author = await message.getSender();
     const baseId = `tg-${sender}`;
     const id = isGroup ? `${baseId}-${message.chatId}/` : baseId;
-    const name = [author?.firstName, author?.lastName].filter(Boolean).join(' ');
+    // Имя: если у человека есть алиас по username (латинский ник → русское имя),
+    // зовём его по-человечески. Иначе — как подписан в Telegram.
+    const nickname = [author?.firstName, author?.lastName].filter(Boolean).join(' ');
+    const name = people.aliasFor(author?.username) || nickname;
     const peer = await message.getInputChat();
 
     // В группе запоминаем, кто что сказал, даже если к ней не обращались: без
